@@ -114,7 +114,7 @@ func NewReadScrollHandler(world ReadScrollWorld, root string, effect ScrollEffec
 
 		if spellFail(creature) {
 			ctx.WriteString(readScrollDustMessage(name))
-			if _, err := world.DestroyCreatureInventoryObject(object.ID, creature.ID); err != nil {
+			if err := consumeReadScrollObject(world, creature.ID, object); err != nil {
 				return StatusDefault, err
 			}
 			return StatusDefault, nil
@@ -131,11 +131,30 @@ func NewReadScrollHandler(world ReadScrollWorld, root string, effect ScrollEffec
 			ctx.WriteString(ensureTrailingNewline(text))
 		}
 		ctx.WriteString(readScrollDustMessage(name))
-		if _, err := world.DestroyCreatureInventoryObject(object.ID, creature.ID); err != nil {
+		if err := consumeReadScrollObject(world, creature.ID, object); err != nil {
 			return StatusDefault, err
 		}
 		return StatusDefault, nil
 	}
+}
+
+func consumeReadScrollObject(world ReadScrollWorld, creatureID model.CreatureID, object model.ObjectInstance) error {
+	destroyed, err := world.DestroyCreatureInventoryObject(object.ID, creatureID)
+	if err != nil {
+		return err
+	}
+	if destroyed {
+		return nil
+	}
+	if object.Location.CreatureID == creatureID && object.Location.Slot != "" && object.Location.Slot != "inventory" {
+		if err := world.MoveObject(object.ID, model.ObjectLocation{CreatureID: creatureID, Slot: "inventory"}); err != nil {
+			return err
+		}
+		if _, err := world.DestroyCreatureInventoryObject(object.ID, creatureID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func readScrollUseCooldown(ctx *Context, world ReadScrollWorld, creature model.Creature) (bool, error) {
@@ -170,14 +189,14 @@ func readSpecialMapScroll(ctx *Context, world InventoryWorld, root string, objec
 	path, ok := specialMapScrollPath(root, objectDisplayName(world, object))
 	if !ok {
 		ctx.WriteString("화일을 읽을 수 없습니다.\n")
-		return StatusDoPrompt, nil
+		return StatusDefault, nil
 	}
 	text, err := readLegacyTextFile(path, "special map scroll")
 	if err != nil {
 		var pathErr *os.PathError
 		if errors.As(err, &pathErr) {
 			ctx.WriteString("화일을 읽을 수 없습니다.\n")
-			return StatusDoPrompt, nil
+			return StatusDefault, nil
 		}
 		return StatusDefault, err
 	}

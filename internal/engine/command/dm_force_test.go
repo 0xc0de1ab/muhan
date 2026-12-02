@@ -151,7 +151,7 @@ func TestDMForce(t *testing.T) {
 			wantStatus: StatusPrompt,
 		},
 		{
-			name:      "C protects exact DM class only",
+			name:      "Sub-DM cannot force higher or peer DM classes",
 			actorID:   "player:alice",
 			args:      []string{"bob", "say", "hello"},
 			numTokens: 4,
@@ -168,9 +168,44 @@ func TestDMForce(t *testing.T) {
 				{ID: "sess1", ActorID: "player:alice"},
 				{ID: "sess2", ActorID: "player:bob"},
 			},
-			wantStatus:       StatusPrompt,
-			wantForcedTarget: "player:bob",
-			wantForcedCmd:    "say hello",
+			wantStatus: StatusPrompt,
+		},
+		{
+			name:      "cannot self-force or chain *force recursively",
+			actorID:   "player:alice",
+			args:      []string{"alice", "say", "hello"},
+			numTokens: 4,
+			inputLine: "*force alice say hello",
+			players: map[model.PlayerID]model.Player{
+				"player:alice": {ID: "player:alice", DisplayName: "Alice", CreatureID: "creature:alice"},
+			},
+			creatures: map[model.CreatureID]model.Creature{
+				"creature:alice": {ID: "creature:alice", Stats: map[string]int{"class": model.ClassDM}},
+			},
+			activeSessions: []testActiveSession{
+				{ID: "sess1", ActorID: "player:alice"},
+			},
+			wantStatus: StatusPrompt,
+		},
+		{
+			name:      "rejects recursive *force chaining",
+			actorID:   "player:alice",
+			args:      []string{"bob", "*force", "alice", "quit"},
+			numTokens: 5,
+			inputLine: "*force bob *force alice quit",
+			players: map[model.PlayerID]model.Player{
+				"player:alice": {ID: "player:alice", CreatureID: "creature:alice"},
+				"player:bob":   {ID: "player:bob", DisplayName: "Bob", CreatureID: "creature:bob"},
+			},
+			creatures: map[model.CreatureID]model.Creature{
+				"creature:alice": {ID: "creature:alice", Stats: map[string]int{"class": model.ClassSubDM}},
+				"creature:bob":   {ID: "creature:bob", Stats: map[string]int{"class": 1}},
+			},
+			activeSessions: []testActiveSession{
+				{ID: "sess1", ActorID: "player:alice"},
+				{ID: "sess2", ActorID: "player:bob"},
+			},
+			wantStatus: StatusPrompt,
 		},
 		{
 			name:      "saved target without active session is not found",

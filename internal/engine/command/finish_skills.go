@@ -117,6 +117,9 @@ func NewScratchHandler(world ScratchWorld) Handler {
 		}
 		actor = updatedActor
 		newExperience := creatureStat(actor, "experience") - result.totalPenalty
+		if newExperience < 0 {
+			newExperience = 0
+		}
 		if err := world.SetCreatureStat(actor.ID, "experience", newExperience); err != nil {
 			return StatusDefault, err
 		}
@@ -145,12 +148,12 @@ func NewScratchHandler(world ScratchWorld) Handler {
 			if err := world.SetCreatureStat(actor.ID, "gold", gold); err != nil {
 				return StatusDefault, err
 			}
-			if !viewer.PlayerID.IsZero() && (dead || newExperience < 1) {
-				if err := world.PlayerDeath(viewer.PlayerID, actor.ID); err != nil {
-					return StatusDefault, err
-				}
-				ctx.WriteString("당신은 죽으면서 몇가지 물건을 떨어뜨렸습니다.\n")
+		}
+		if !viewer.PlayerID.IsZero() && (dead || newExperience < 1) {
+			if err := world.PlayerDeath(viewer.PlayerID, actor.ID); err != nil {
+				return StatusDefault, err
 			}
+			ctx.WriteString("당신은 죽으면서 몇가지 물건을 떨어뜨렸습니다.\n")
 		}
 
 		return StatusDefault, world.SetCreatureCooldown(actor.ID, scratchCooldownKey, now, int64(5+scratchPow2(result.count)))
@@ -295,6 +298,8 @@ func NewSasalHandlerWithDeathFinalizer(world SasalWorld, finalizer AttackDeathFi
 			} else if _, err := world.FinalizeMonsterDeath(victim.creature.ID); err != nil {
 				return StatusDefault, err
 			}
+		} else if err := finalizePlayerDeathWithOptionalHook(world, victim.creature, actor.ID); err != nil {
+			return StatusDefault, err
 		}
 		ctx.WriteString("당신은 " + victimName + krtext.Particle(victimName, '3') + " 죽였습니다.\n")
 		return StatusDefault, roomBroadcast(ctx, room.ID, "\n"+actorName+krtext.Particle(actorName, '1')+" "+victimName+krtext.Particle(victimName, '3')+" 죽였습니다.\n")

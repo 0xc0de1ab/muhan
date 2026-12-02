@@ -30,6 +30,22 @@ func NewDMTeleportHandler(world DMTeleportWorld) Handler {
 	}
 }
 
+func dmTeleportLookupRoom(world DMTeleportWorld, roomNum int) (model.Room, bool) {
+	if world == nil || roomNum < 0 {
+		return model.Room{}, false
+	}
+	for _, candidate := range []model.RoomID{
+		model.RoomID(fmt.Sprintf("room:%05d", roomNum)),
+		model.RoomID(fmt.Sprintf("room:%04d", roomNum)),
+		model.RoomID(fmt.Sprintf("room:%d", roomNum)),
+	} {
+		if room, ok := world.Room(candidate); ok {
+			return room, true
+		}
+	}
+	return model.Room{}, false
+}
+
 func dmTeleport(ctx *Context, resolved ResolvedCommand, world DMTeleportWorld) (Status, error) {
 	if ctx == nil || strings.TrimSpace(ctx.ActorID) == "" || world == nil {
 		return StatusDefault, nil
@@ -73,8 +89,7 @@ func dmTeleport(ctx *Context, resolved ResolvedCommand, world DMTeleportWorld) (
 			return StatusDefault, nil
 		}
 
-		targetRoomID := model.RoomID(fmt.Sprintf("room:%d", roomNum))
-		targetRoom, ok := world.Room(targetRoomID)
+		targetRoom, ok := dmTeleportLookupRoom(world, roomNum)
 		if !ok {
 			ctx.WriteString(fmt.Sprintf("에러 (%d)\n", roomNum))
 			return StatusDefault, nil
@@ -82,8 +97,7 @@ func dmTeleport(ctx *Context, resolved ResolvedCommand, world DMTeleportWorld) (
 
 		// Check if targetRoom has RSHOPP flag and caster is ZONEMAKER or SUB_DM
 		if class == legacyClassZoneMaker || class == model.ClassSubDM {
-			prevRoomID := model.RoomID(fmt.Sprintf("room:%d", roomNum-1))
-			if prevRoom, ok := world.Room(prevRoomID); ok {
+			if prevRoom, ok := dmTeleportLookupRoom(world, roomNum-1); ok {
 				if roomHasAnyFlag(prevRoom, "shoppe", "shop", "RSHOPP") {
 					ctx.WriteString("순간이동이 금지된 구역입니다.\n")
 					return StatusDefault, nil

@@ -157,10 +157,15 @@ func loadTalkFileEntry(root string, room model.Room, creature model.Creature, to
 	if len(filenames) == 0 {
 		return talkFileResult{}, false, false, nil
 	}
+	talkBase := filepath.Join(root, "objmon", "talk")
 	var data []byte
 	var path string
 	for _, filename := range filenames {
-		path = filepath.Join(root, "objmon", "talk", filename)
+		confined, ok := confinedFilePath(talkBase, filename)
+		if !ok {
+			continue
+		}
+		path = confined
 		var err error
 		data, err = os.ReadFile(path)
 		if err == nil {
@@ -896,7 +901,7 @@ func finalizeTalkCastPlayerDeath(world TalkWorld, player model.Player, target mo
 		if playerName == "" {
 			playerName = strings.TrimSpace(player.DisplayName)
 		}
-		_ = deathWorld.BroadcastAll(fmt.Sprintf("\n### 애석하게도 %s님이 %s에게 죽었습니다.", playerName, caster.DisplayName))
+		_ = deathWorld.BroadcastAll(fmt.Sprintf("\n{빨### 애석하게도 %s님이 %s에게 죽었습니다.}", playerName, caster.DisplayName))
 	}
 	return nil
 }

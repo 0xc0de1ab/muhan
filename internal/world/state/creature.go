@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/0xc0de1ab/muhan/internal/world/model"
 	"maps"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -398,6 +399,9 @@ func (w *World) TransferCreatureGold(fromID model.CreatureID, toID model.Creatur
 	if fromGold < amount {
 		return fromGold, toGold, false, nil
 	}
+	if amount > math.MaxInt-toGold {
+		return fromGold, toGold, false, fmt.Errorf("transfer gold to %q: amount %d overflows target gold %d", toID, amount, toGold)
+	}
 
 	if from.Stats == nil {
 		from.Stats = map[string]int{}
@@ -539,8 +543,11 @@ func (w *World) DepositCreatureGoldToObjectValueScaled(creatureID model.Creature
 	if gold < goldAmount {
 		return gold, value, false, true, nil
 	}
-	if maxValue > 0 && value+limitAmount > maxValue {
+	if maxValue > 0 && (limitAmount > maxValue || value > maxValue-limitAmount) {
 		return gold, value, true, false, nil
+	}
+	if valueAmount > math.MaxInt-value {
+		return 0, 0, false, false, fmt.Errorf("deposit gold from %q to object %q: object value overflow", creatureID, objectID)
 	}
 
 	if creature.Stats == nil {
@@ -600,6 +607,9 @@ func (w *World) WithdrawObjectValueToCreatureGoldScaled(objectID model.ObjectIns
 	gold := creature.Stats["gold"]
 	if value < valueAmount {
 		return gold, value, false, nil
+	}
+	if goldAmount > math.MaxInt-gold {
+		return 0, 0, false, fmt.Errorf("withdraw gold from object %q to %q: gold overflow", objectID, creatureID)
 	}
 
 	if creature.Stats == nil {

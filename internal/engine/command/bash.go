@@ -53,6 +53,18 @@ func NewBashHandlerWithDeathFinalizer(world BashWorld, finalizer AttackDeathFina
 			ctx.WriteString("맹공을 하시려면 도나 검종류의 무기가 필요합니다.")
 			return StatusDefault, nil
 		}
+		if victim.hasPlayer {
+			gate := kickPlayerCombatGate(world, room, actor, viewer.PlayerID, victim.player, victim.creature)
+			if !gate.Allowed {
+				ctx.WriteString(gate.Message + "\n")
+				return StatusDefault, nil
+			}
+			gate = kickPlayerCharmGate(world, actor, viewer.PlayerID, victim.player, victim.creature, kickCharmMessageKick)
+			if !gate.Allowed {
+				ctx.WriteString(gate.Message + "\n")
+				return StatusDefault, nil
+			}
+		}
 
 		now := time.Now().Unix()
 		if remaining, used, err := world.UseCreatureCooldown(actor.ID, bashCooldownKey, now, 0); err != nil {
@@ -152,6 +164,8 @@ func NewBashHandlerWithDeathFinalizer(world BashWorld, finalizer AttackDeathFina
 				} else if _, err := world.FinalizeMonsterDeath(victim.creature.ID); err != nil {
 					return StatusDefault, err
 				}
+			} else if err := finalizePlayerDeathWithOptionalHook(world, victim.creature, actor.ID); err != nil {
+				return StatusDefault, err
 			}
 			ctx.WriteString("당신은 " + victimName + krtext.Particle(victimName, '3') + " 죽였습니다.\n")
 			_ = broadcastRom2(ctx, world, room.ID, viewer.PlayerID, victim.creature.PlayerID, "\n"+actorName+krtext.Particle(actorName, '1')+" "+victimName+krtext.Particle(victimName, '3')+" 죽였습니다.")

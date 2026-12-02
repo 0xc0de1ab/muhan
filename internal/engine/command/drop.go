@@ -3,6 +3,7 @@ package command
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"unicode"
 
@@ -64,6 +65,10 @@ func NewDropHandler(world DropWorld) Handler {
 		target := dropTarget(resolved)
 		if target == "" {
 			ctx.WriteString("무엇을 버리실려구요?")
+			return StatusDefault, nil
+		}
+		if isContainerDropCommand(resolved) && secondDropArg(resolved) == "" {
+			ctx.WriteString("어디에 넣으시려구요? (사용/복용은 '사용' 또는 '먹어', 버리기는 '버려'를 입력하세요.)\n")
 			return StatusDefault, nil
 		}
 
@@ -219,7 +224,7 @@ func NewDropHandler(world DropWorld) Handler {
 		ctx.WriteString(RenderDropConfirmation(name))
 		_ = roomBroadcast(ctx, roomID, renderDropRoomConfirmation(commandActorDisplayName(player, creature), name))
 
-		queueDropPlayerSave(world, creature.PlayerID)
+		persistDropPlayerAndFloor(world, creature.PlayerID, roomID)
 		return StatusDefault, nil
 	}
 }
@@ -253,9 +258,20 @@ func legacyAtoiPrefix(text string) int {
 		if r < '0' || r > '9' {
 			break
 		}
-		value = value*10 + int(r-'0')
+		digit := int(r - '0')
+		if value > (math.MaxInt-digit)/10 {
+			value = math.MaxInt
+			break
+		}
+		value = value*10 + digit
 	}
-	return sign * value
+	if sign < 0 {
+		if value == math.MaxInt {
+			return math.MinInt + 1
+		}
+		return -value
+	}
+	return value
 }
 
 func dropMoneyToRoom(ctx *Context, world DropWorld, player model.Player, creature model.Creature, roomID model.RoomID, amount int) (Status, error) {
@@ -275,7 +291,7 @@ func dropMoneyToRoom(ctx *Context, world DropWorld, player model.Player, creatur
 	}
 	ctx.WriteString(fmt.Sprintf("당신은 %d냥을 버렸습니다.\n", amount))
 	_ = roomBroadcast(ctx, roomID, renderDropMoneyRoomConfirmation(commandActorDisplayName(player, creature), amount))
-	queueDropPlayerSave(world, creature.PlayerID)
+	persistDropPlayerAndFloor(world, creature.PlayerID, roomID)
 	return StatusDefault, nil
 }
 
@@ -547,7 +563,7 @@ func dropAllObjectsToRoom(ctx *Context, world DropWorld, roomID model.RoomID, pl
 		}
 		ctx.WriteString(RenderDropDumpReward(false))
 	}
-	queueDropPlayerSave(world, creature.PlayerID)
+	persistDropPlayerAndFloor(world, creature.PlayerID, roomID)
 	return StatusDefault, nil
 }
 
@@ -622,6 +638,23 @@ func dropAllObjectsIntoContainer(
 	}
 	queueDropPlayerSave(world, creature.PlayerID)
 	return StatusDefault, nil
+}
+
+func persistDropPlayerAndFloor(world DropWorld, playerID model.PlayerID, roomID model.RoomID) {
+	if world == nil {
+		return
+	}
+	if rootProvider, ok := world.(interface{ DBRoot() string }); ok && rootProvider.DBRoot() != "" {
+		if roomSaver, ok := world.(interface{ SaveRoomObjects(model.RoomID) error }); ok && !roomID.IsZero() {
+			// Save player FIRST so a crash after SavePlayer never leaves the dropped item on both disk files.
+			if !playerID.IsZero() {
+				_ = world.SavePlayer(playerID)
+			}
+			_ = roomSaver.SaveRoomObjects(roomID)
+			return
+		}
+	}
+	queueDropPlayerSave(world, playerID)
 }
 
 func queueDropPlayerSave(world DropWorld, playerID model.PlayerID) {

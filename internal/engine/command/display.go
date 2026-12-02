@@ -15,6 +15,34 @@ func cleanDescriptionText(text string) string {
 	return renderBlockText(text, textfmt.Options{})
 }
 
+func sanitizeDMInputText(text string) string {
+	var b strings.Builder
+	b.Grow(len(text))
+	for i := 0; i < len(text); {
+		bByte := text[i]
+		if bByte == 0x1b {
+			i++
+			if i < len(text) && text[i] == '[' {
+				i++
+				for i < len(text) && (text[i] < '@' || text[i] > '~') {
+					i++
+				}
+				if i < len(text) {
+					i++
+				}
+			}
+			continue
+		}
+		if bByte < 0x20 || bByte == 0x7f {
+			i++
+			continue
+		}
+		b.WriteByte(bByte)
+		i++
+	}
+	return b.String()
+}
+
 func renderDisplayText(text string, opts textfmt.Options) string {
 	return strings.TrimSpace(textfmt.RenderLegacyColors(text, opts))
 }

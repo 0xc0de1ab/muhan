@@ -4,7 +4,6 @@ package extract
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,7 +16,7 @@ import (
 	"golang.org/x/text/transform"
 )
 
-// Entry is one parsed row from src/global.c's cmdlist[] table.
+// Entry is one parsed row from the command table.
 //
 // Number is normalized for special rows: a legacy negative cmdno becomes its
 // absolute value and Special is set.
@@ -59,9 +58,9 @@ func ExtractFile(path string) ([]Entry, error) {
 	return ExtractBytes(path, data)
 }
 
-// ExtractRoot reads src/global.c below root.
-func ExtractRoot(root string) ([]Entry, error) {
-	return ExtractFile(filepath.Join(root, "src", "global.c"))
+// ExtractRoot returns the built-in Go command table (DefaultEntries).
+func ExtractRoot(_ string) ([]Entry, error) {
+	return DefaultEntries(), nil
 }
 
 // ExtractBytes decodes C source bytes as UTF-8 or EUC-KR/CP949 and extracts

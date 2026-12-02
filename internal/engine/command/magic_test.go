@@ -939,7 +939,7 @@ func TestHighTierOffensiveRestrictionMessagesUseLegacyText(t *testing.T) {
 			spell:  "천지진동",
 			tag:    "SISIX1",
 			mp:     80,
-			wantMP: 45,
+			wantMP: 80,
 			want:   "\n도술사를 무적수련한 사람만이 쓸 수 있는 마법입니다.\n",
 		},
 		{
@@ -947,7 +947,7 @@ func TestHighTierOffensiveRestrictionMessagesUseLegacyText(t *testing.T) {
 			spell:  "혈사천",
 			tag:    "XIXIX1",
 			mp:     100,
-			wantMP: 40,
+			wantMP: 100,
 			want:   "\n초인 이상만이 사용할수 있는 마법입니다.\n",
 		},
 	}
@@ -978,18 +978,18 @@ func TestHighTierOffensiveRestrictionMessagesUseLegacyText(t *testing.T) {
 			}
 			alice, _ := world.Creature("creature:alice")
 			if got := alice.Stats["mpCurrent"]; got != tt.wantMP {
-				t.Fatalf("mpCurrent = %d, want %d after C non-self offensive pre-restriction cost", got, tt.wantMP)
+				t.Fatalf("mpCurrent = %d, want %d when restriction rejects spell", got, tt.wantMP)
 			}
 			if expires, ok, err := world.CreatureCooldownExpires("creature:alice", "spell"); err != nil {
 				t.Fatalf("CreatureCooldownExpires() error = %v", err)
 			} else if ok {
-				t.Fatalf("spell cooldown = %d/%v, want no cooldown after C restriction return 0", expires, ok)
+				t.Fatalf("spell cooldown = %d/%v, want no cooldown after restriction rejection", expires, ok)
 			}
 		})
 	}
 }
 
-func TestHighTierOffensiveSpellFailPrecedesTrainingRestrictionLikeLegacy(t *testing.T) {
+func TestHighTierOffensiveRestrictionPrecedesSpellFailWithoutMPCost(t *testing.T) {
 	useSpellFailRoll(t, 99)
 	world, _ := mockCastWorld(t)
 	_ = world.SetCreatureStat("creature:alice", "class", model.ClassMage)
@@ -1003,12 +1003,13 @@ func TestHighTierOffensiveSpellFailPrecedesTrainingRestrictionLikeLegacy(t *test
 	if err != nil {
 		t.Fatalf("cast error = %v", err)
 	}
-	if status != StatusDefault || ctx.OutputString() != "" {
-		t.Fatalf("status/output = %d/%q, want silent C spell_fail before training restriction", status, ctx.OutputString())
+	want := "\n도술사를 무적수련한 사람만이 쓸 수 있는 마법입니다.\n"
+	if status != StatusDefault || ctx.OutputString() != want {
+		t.Fatalf("status/output = %d/%q, want restriction message before spellFail (%q)", status, ctx.OutputString(), want)
 	}
 	alice, _ := world.Creature("creature:alice")
-	if got := alice.Stats["mpCurrent"]; got != 0 {
-		t.Fatalf("mpCurrent = %d, want 0 after C 35 MP spell_fail cost", got)
+	if got := alice.Stats["mpCurrent"]; got != 35 {
+		t.Fatalf("mpCurrent = %d, want unchanged 35 when restriction rejects spell", got)
 	}
 	bob, _ := world.Creature("creature:bob")
 	if got := bob.Stats["hpCurrent"]; got != 80 {

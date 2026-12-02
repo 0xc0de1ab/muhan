@@ -1,8 +1,6 @@
 package extract
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/0xc0de1ab/muhan/internal/commandspec"
@@ -84,10 +82,7 @@ func TestExtractedCommandSpecsResolveExactAndPrefix(t *testing.T) {
 }
 
 func TestExtractRootPreservesRealHandlerThroughRegistry(t *testing.T) {
-	if os.Getenv("CI") != "" || testing.Short() {
-		t.Skip("skipping test requiring legacy src/global.c in CI or short mode")
-	}
-	root := testRoot(t)
+	root := t.TempDir()
 	entries, err := ExtractRoot(root)
 	if err != nil {
 		t.Fatalf("ExtractRoot(%q) error = %v", root, err)
@@ -126,7 +121,7 @@ func TestExtractBytesDecodesLegacyKorean(t *testing.T) {
 		t.Fatalf("EncodeEUCKR() error = %v", err)
 	}
 
-	entries, err := ExtractBytes("fixture.c", data)
+	entries, err := ExtractBytes("fixture", data)
 	if err != nil {
 		t.Fatalf("ExtractBytes() error = %v", err)
 	}
@@ -147,7 +142,7 @@ func TestExtractBytesPreservesUTF8IslandInLegacySource(t *testing.T) {
 	data := append(prefix, []byte("ɪ")...)
 	data = append(data, suffix...)
 
-	entries, err := ExtractBytes("mixed.c", data)
+	entries, err := ExtractBytes("mixed", data)
 	if err != nil {
 		t.Fatalf("ExtractBytes() error = %v", err)
 	}
@@ -156,26 +151,21 @@ func TestExtractBytesPreservesUTF8IslandInLegacySource(t *testing.T) {
 	}
 }
 
-func testRoot(t *testing.T) string {
-	t.Helper()
-
-	dir, err := os.Getwd()
+func TestExtractRootUsesBuiltInGoTable(t *testing.T) {
+	emptyDataDir := t.TempDir()
+	entries, err := ExtractRoot(emptyDataDir)
 	if err != nil {
-		t.Fatalf("Getwd() error = %v", err)
+		t.Fatalf("ExtractRoot(%q) error = %v", emptyDataDir, err)
 	}
-	for {
-		if fileExists(filepath.Join(dir, "go.mod")) && fileExists(filepath.Join(dir, "src", "global.c")) {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("could not find test root containing go.mod and src/global.c")
-		}
-		dir = parent
+	if len(entries) != 374 {
+		t.Fatalf("len(entries) = %d, want 374", len(entries))
 	}
-}
-
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
+	reg, err := commandspec.NewRegistry(CommandSpecs(entries))
+	if err != nil {
+		t.Fatalf("NewRegistry() error = %v", err)
+	}
+	match, ok := reg.Resolve("경험치전수")
+	if !ok || match.Command.Number != 173 || match.Command.Handler != "trans_exp" {
+		t.Fatalf("Resolve(경험치전수) = %+v (ok=%v), want Number=173 Handler=trans_exp", match, ok)
+	}
 }

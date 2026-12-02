@@ -177,6 +177,10 @@ func ApplyMagicTeleport(ctx *Context, world StatusWorld, actor model.Creature, o
 		ctx.WriteString("\n그런 사람은 존재하지 않습니다.\n")
 		return false, nil
 	}
+	if gate := magicBasicOffensivePlayerGate(ctx, world, actor, target); !gate.Allowed {
+		ctx.WriteString(gate.Message)
+		return false, nil
+	}
 
 	if teleportTargetResistsLikeLegacy(actor, target) {
 		ctx.WriteString(fmt.Sprintf("\n%s을 공간이동 시키기엔 당신의 주문이 너무 약합니다.\n", target.creature.DisplayName))
@@ -200,7 +204,7 @@ func ApplyMagicTeleport(ctx *Context, world StatusWorld, actor model.Creature, o
 		return false, nil
 	}
 
-	destRoomID, err := findRandomTeleportRoom(mover, actor.Level)
+	destRoomID, err := findRandomTeleportRoom(mover, attackCreatureLevel(target.creature))
 	if err != nil {
 		return false, err
 	}
@@ -262,8 +266,10 @@ func ApplyMagicSummon(ctx *Context, world StatusWorld, actor model.Creature, obj
 
 	if mrand(1, 100) < 51 {
 		ctx.WriteString("\n소환에 실패를 하였습니다.\n")
-		if err := magicEffectDeductMPLegacy(world, actor, 50); err != nil {
-			return false, err
+		if how == howCast {
+			if err := magicEffectDeductMPLegacy(world, actor, 50); err != nil {
+				return false, err
+			}
 		}
 		return false, nil
 	}

@@ -608,15 +608,10 @@ func applyClassChangeLevelDown(mutator classChangeMutationWorld, world CraftingC
 		level--
 		if !upDamageCleared && trainActorHasAnyFlag(player, creature, "PUPDMG", "upDamage", "upDmg") {
 			upDamageCleared = true
-			if class < model.ClassInvincible {
-				hpMax -= 50
-				mpMax -= 50
-				pDice -= 2
-			} else {
-				hpMax -= 100
-				mpMax -= 100
-				pDice -= 3
-			}
+			pDiceBonus, hpBonus, mpBonus := upDamageBonuses(creature)
+			hpMax -= hpBonus
+			mpMax -= mpBonus
+			pDice -= pDiceBonus
 			remove := []string{"PUPDMG", "upDamage", "upDmg"}
 			if tagger, ok := world.(trainTagWorld); ok {
 				if _, err := tagger.UpdateCreatureTags(creature.ID, nil, remove); err != nil {
@@ -654,6 +649,14 @@ func applyClassChangeLevelDown(mutator classChangeMutationWorld, world CraftingC
 
 	if _, err := mutator.SetCreatureLevel(creature.ID, targetLevel); err != nil {
 		return err
+	}
+	hpMax = maxInt(1, hpMax)
+	mpMax = maxInt(0, mpMax)
+	hpCurrent = maxInt(0, minInt(hpCurrent, hpMax))
+	mpCurrent = maxInt(0, minInt(mpCurrent, mpMax))
+	pDice = maxInt(0, pDice)
+	for _, key := range []string{"strength", "dexterity", "constitution", "intelligence", "piety"} {
+		stats[key] = maxInt(1, stats[key])
 	}
 	for key, value := range map[string]int{
 		"hpMax":        hpMax,

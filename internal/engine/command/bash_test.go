@@ -326,9 +326,10 @@ func TestBashHandlerRejectsInvalidInputs(t *testing.T) {
 	}
 }
 
-func TestBashHandlerSkipsPlayerPKGateLikeLegacyElseIf(t *testing.T) {
+func TestBashHandlerEnforcesPlayerPKGate(t *testing.T) {
 	withAttackRolls(t, 1, 20, 5)
-	world := state.NewWorld(bashWorld(t, model.ClassFighter))
+	loaded := bashWorld(t, model.ClassFighter)
+	world := state.NewWorld(loaded)
 	defer world.Close()
 
 	ctx := &Context{ActorID: "player:alice"}
@@ -336,25 +337,58 @@ func TestBashHandlerSkipsPlayerPKGateLikeLegacyElseIf(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handler() error = %v", err)
 	}
-	if status != StatusDefault ||
-		strings.Contains(ctx.OutputString(), "선해서") ||
-		!strings.Contains(ctx.OutputString(), "당신의 칼을 휘둘러") {
-		t.Fatalf("status/output = %d/%q, want C-style player bash without PK gate", status, ctx.OutputString())
+	if status != StatusDefault || !strings.Contains(ctx.OutputString(), "선해서") {
+		t.Fatalf("status/output = %d/%q, want PK gate rejection for peaceful player", status, ctx.OutputString())
 	}
 	bob, _ := world.Creature("creature:bob")
+	if got := bob.Stats["hpCurrent"]; got != 30 {
+		t.Fatalf("bob hp = %d, want 30 when PK gate blocks bash", got)
+	}
+
+	chaosLoaded := bashWorld(t, model.ClassFighter)
+	for _, id := range []model.PlayerID{"player:alice", "player:bob"} {
+		p := chaosLoaded.Players[id]
+		p.Metadata.Tags = append(p.Metadata.Tags, "PCHAOS")
+		chaosLoaded.Players[id] = p
+	}
+	for _, id := range []model.CreatureID{"creature:alice", "creature:bob"} {
+		c := chaosLoaded.Creatures[id]
+		c.Metadata.Tags = append(c.Metadata.Tags, "PCHAOS")
+		chaosLoaded.Creatures[id] = c
+	}
+	chaosWorld := state.NewWorld(chaosLoaded)
+	defer chaosWorld.Close()
+
+	chaosCtx := &Context{ActorID: "player:alice"}
+	status, err = NewBashHandler(chaosWorld)(chaosCtx, ResolvedCommand{Args: []string{"Bob"}})
+	if err != nil {
+		t.Fatalf("chaos handler() error = %v", err)
+	}
+	if status != StatusDefault || !strings.Contains(chaosCtx.OutputString(), "당신의 칼을 휘둘러") {
+		t.Fatalf("chaos status/output = %d/%q, want bash allowed when both players have PCHAOS", status, chaosCtx.OutputString())
+	}
+	bob, _ = chaosWorld.Creature("creature:bob")
 	if got := bob.Stats["hpCurrent"]; got >= 30 {
-		t.Fatalf("bob hp = %d, want bash damage applied", got)
+		t.Fatalf("chaos bob hp = %d, want bash damage applied", got)
 	}
 }
 
 func TestBashHandlerUsesLegacyByteLengthForPlayerTarget(t *testing.T) {
 	withAttackRolls(t, 1, 20, 5)
 	loaded := bashWorld(t, model.ClassFighter)
+	alicePlayer := loaded.Players["player:alice"]
+	alicePlayer.Metadata.Tags = append(alicePlayer.Metadata.Tags, "PCHAOS")
+	loaded.Players[alicePlayer.ID] = alicePlayer
+	alice := loaded.Creatures["creature:alice"]
+	alice.Metadata.Tags = append(alice.Metadata.Tags, "PCHAOS")
+	loaded.Creatures[alice.ID] = alice
 	bobPlayer := loaded.Players["player:bob"]
 	bobPlayer.DisplayName = "보브"
+	bobPlayer.Metadata.Tags = append(bobPlayer.Metadata.Tags, "PCHAOS")
 	loaded.Players[bobPlayer.ID] = bobPlayer
 	bob := loaded.Creatures["creature:bob"]
 	bob.DisplayName = "보브"
+	bob.Metadata.Tags = append(bob.Metadata.Tags, "PCHAOS")
 	loaded.Creatures[bob.ID] = bob
 	world := state.NewWorld(loaded)
 	defer world.Close()
@@ -481,6 +515,25 @@ func bashDispatcher(t *testing.T, world *state.World) Dispatcher {
 		Handlers: map[string]Handler{
 			"bash": NewBashHandler(world),
 		},
+	}
+}
+
+func TestBashHandlerAcceptsZeroTypeSharpWeapon(t *testing.T) {
+	withAttackRolls(t, 1, 20, 5)
+	loaded := bashWorld(t, model.ClassFighter)
+	sword := loaded.ObjectPrototypes["prototype:sword"]
+	sword.Properties["type"] = "0"
+	loaded.ObjectPrototypes[sword.ID] = sword
+	world := state.NewWorld(loaded)
+	defer world.Close()
+
+	ctx := &Context{ActorID: "player:alice"}
+	status, err := NewBashHandler(world)(ctx, ResolvedCommand{Args: []string{"고블린"}})
+	if err != nil {
+		t.Fatalf("handler() error = %v", err)
+	}
+	if status != StatusDefault || !strings.Contains(ctx.OutputString(), "20점의 맹공을 가했습니다.") {
+		t.Fatalf("status/output = %d/%q, want sharp type=0 weapon to bash", status, ctx.OutputString())
 	}
 }
 

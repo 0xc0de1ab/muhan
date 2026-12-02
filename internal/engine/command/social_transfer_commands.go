@@ -411,18 +411,35 @@ func readSpouseName(root string, playerID model.PlayerID) (string, error) {
 		return "", err
 	}
 	encodedActorName := string(encodedActorBytes)
-
-	path := filepath.Join(root, "player", "marriage", encodedActorName)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		lowerPath := filepath.Join(root, "player", "marriage", strings.ToLower(encodedActorName))
-		data, err = os.ReadFile(lowerPath)
-		if err != nil {
-			return "", err
+	marriageDir := filepath.Join(root, "player", "marriage")
+	confine := func(candidate string) (string, bool) {
+		p := filepath.Clean(filepath.Join(marriageDir, candidate))
+		rel, relErr := filepath.Rel(marriageDir, p)
+		if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return "", false
 		}
+		return p, true
 	}
 
-	spouseName, err := legacykr.DecodeEUCKR(data)
+	var data []byte
+	var usedPath string
+	for _, candidate := range []string{cleanName, encodedActorName, strings.ToLower(encodedActorName)} {
+		path, ok := confine(candidate)
+		if !ok {
+			continue
+		}
+		readBytes, readErr := os.ReadFile(path)
+		if readErr == nil {
+			data = readBytes
+			usedPath = path
+			break
+		}
+	}
+	if usedPath == "" {
+		return "", os.ErrNotExist
+	}
+
+	spouseName, err := legacykr.ValidUTF8OrDecodeContext(legacykr.Context{Path: usedPath, Field: "marriage"}, data)
 	if err != nil {
 		return "", err
 	}

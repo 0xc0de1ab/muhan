@@ -10,10 +10,13 @@ import (
 
 	enginecmd "github.com/0xc0de1ab/muhan/internal/engine/command"
 	"github.com/0xc0de1ab/muhan/internal/krtext"
+	"github.com/0xc0de1ab/muhan/internal/persist/jsonstore"
 	"github.com/0xc0de1ab/muhan/internal/persist/legacykr"
 	"github.com/0xc0de1ab/muhan/internal/session"
 	"github.com/0xc0de1ab/muhan/internal/world/model"
 )
+
+var marriageFileMu sync.Mutex
 
 type MarriageInviteWorld interface {
 	ActionWorld
@@ -102,6 +105,9 @@ func NewInviteHandler(world MarriageInviteWorld) enginecmd.Handler {
 }
 
 func updateMarriageListFile(root string, aliceName, bobName string) error {
+	marriageFileMu.Lock()
+	defer marriageFileMu.Unlock()
+
 	listPath := filepath.Join(root, "player", "marriage", "list")
 	existingContent, mnum := readMarriageListContent(root)
 
@@ -113,11 +119,7 @@ func updateMarriageListFile(root string, aliceName, bobName string) error {
 		return err
 	}
 
-	if err := os.MkdirAll(filepath.Dir(listPath), 0755); err != nil {
-		return err
-	}
-
-	return os.WriteFile(listPath, encodedBytes, 0644)
+	return jsonstore.WriteBytes(listPath, encodedBytes)
 }
 
 func readMarriageListContent(root string) (string, int) {
@@ -193,10 +195,9 @@ func writeMarriageNameFile(root string, ownerName string, partnerName string) er
 	if !ok {
 		return fmt.Errorf("marriage file path for %q escapes %s", ownerName, base)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, append(encodedPartner, '\n'), 0644)
+	marriageFileMu.Lock()
+	defer marriageFileMu.Unlock()
+	return jsonstore.WriteBytes(path, append(encodedPartner, '\n'))
 }
 
 // confinedFilePath joins base/name and returns the cleaned path only if it stays
@@ -217,12 +218,16 @@ func readMarriagePendingRequester(root string, requester model.Player) (string, 
 	if strings.TrimSpace(root) == "" {
 		return "", false, nil
 	}
+	base := filepath.Join(root, "player", "marriage")
 	for _, name := range marriageFileStemCandidates(requester) {
 		encodedName, err := legacykr.EncodeEUCKR(name)
 		if err != nil {
 			continue
 		}
-		path := filepath.Join(root, "player", "marriage", string(encodedName))
+		path, ok := confinedFilePath(base, string(encodedName))
+		if !ok {
+			continue
+		}
 		data, err := os.ReadFile(path)
 		if os.IsNotExist(err) {
 			continue

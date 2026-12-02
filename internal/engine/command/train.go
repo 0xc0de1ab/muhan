@@ -137,6 +137,54 @@ func NewTrainHandler(world TrainWorld) Handler {
 
 func trainApplyLegacyClassTransition(ctx *Context, world TrainWorld, player model.Player, creature model.Creature, class int, level int, gold int, goldNeeded int) (bool, error) {
 	switch {
+	case class < model.ClassInvincible && level == 100:
+		// C command7.c train(): at level 100, become INVINCIBLE, keep original
+		// class training spell bit (class+99 → SASSASSIN..STHIEF), reset level/exp,
+		// then fall through to one charged up_level (ends as 무적 level 2).
+		training, ok := invinceTrainingForClassIndex(class)
+		if !ok {
+			ctx.WriteString("당신은 수련할수 없는 직업입니다.")
+			return true, nil
+		}
+		if tagger, ok := world.(trainTagWorld); ok {
+			add := []string{training.tag}
+			if _, err := tagger.UpdateCreatureTags(creature.ID, add, nil); err != nil {
+				return true, err
+			}
+			if !player.ID.IsZero() {
+				if _, err := tagger.UpdatePlayerTags(player.ID, add, nil); err != nil {
+					return true, err
+				}
+			}
+		}
+		if err := trainSetCreatureClass(world, creature.ID, model.ClassInvincible); err != nil {
+			return true, err
+		}
+		if _, err := world.SetCreatureLevel(creature.ID, 1); err != nil {
+			return true, err
+		}
+		if err := world.SetCreatureStat(creature.ID, "experience", 0); err != nil {
+			return true, err
+		}
+		if err := trainUpdateFamilyClass(world, player, creature, model.ClassInvincible); err != nil {
+			return true, err
+		}
+		actorName := trainActorLegacyName(player, creature)
+		ctx.WriteString(fmt.Sprintf("\n당신은 무적 %s 기술을 사용할 수 있게 되었습니다.\n", invinceTrainingDisplayName(training)))
+		invokeBroadcast(ctx, fmt.Sprintf("\n### %s님께서 무적이 되셨습니다!!", actorName))
+
+		// C fallthrough: charge the precomputed goldneeded and up_level once.
+		if err := world.SetCreatureStat(creature.ID, "gold", gold-goldNeeded); err != nil {
+			return true, err
+		}
+		updated, err := world.SetCreatureLevel(creature.ID, 2)
+		if err != nil {
+			return true, err
+		}
+		if err := applyLegacyLevelUp(world, updated, model.ClassInvincible, 1, 2); err != nil {
+			return true, err
+		}
+		return true, nil
 	case class == model.ClassInvincible && level >= legacyMaxAutoLevel-1:
 		missing := trainMissingInvincibleTrainingNames(player, creature)
 		if len(missing) > 0 {

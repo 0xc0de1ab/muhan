@@ -104,3 +104,18 @@ func TestLineDisciplineCountsInvalidUTF8(t *testing.T) {
 		t.Fatalf("InvalidUTF8Bytes() = %d, want 1", l.InvalidUTF8Bytes())
 	}
 }
+
+func TestLineDisciplineDrainsPendingAfterInvalidPrefixByte(t *testing.T) {
+	l := NewLineDiscipline()
+	got := l.Feed([]byte{0xea, 'a', 0xeb, 0xb4, 0x90, 'z', '\n'})
+	want := []string{"a봐z"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Feed() = %#v, want %#v", got, want)
+	}
+	if l.InvalidUTF8Bytes() != 1 {
+		t.Fatalf("InvalidUTF8Bytes() = %d, want 1", l.InvalidUTF8Bytes())
+	}
+	if buf := l.Buffered(); buf != "" {
+		t.Fatalf("Buffered() = %q, want empty", buf)
+	}
+}

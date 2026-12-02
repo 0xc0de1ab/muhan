@@ -3,8 +3,8 @@ package main
 import (
 	"flag"
 	"fmt"
-	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/0xc0de1ab/muhan/internal/migrate/snapshot"
 )
@@ -21,17 +21,40 @@ func main() {
 }
 
 func writeSnapshot(root, out string) error {
-	var w io.Writer = os.Stdout
-	var file *os.File
-	if out != "" {
-		var err error
-		file, err = os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
-		if err != nil {
-			return err
-		}
-		defer file.Close()
-		w = file
+	if out == "" {
+		return snapshot.WriteJSONL(os.Stdout, snapshot.Options{Root: root})
 	}
-
-	return snapshot.WriteJSONL(w, snapshot.Options{Root: root})
+	dir := filepath.Dir(out)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmpFile, err := os.CreateTemp(dir, ".snapshot-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	renamed := false
+	defer func() {
+		if !renamed {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmpFile.Chmod(0o600); err != nil {
+		return err
+	}
+	if err := snapshot.WriteJSONL(tmpFile, snapshot.Options{Root: root}); err != nil {
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, out); err != nil {
+		return err
+	}
+	renamed = true
+	return nil
 }

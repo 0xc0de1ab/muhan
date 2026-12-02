@@ -947,3 +947,118 @@ func objectIDsToStrings(ids []model.ObjectInstanceID) []string {
 	}
 	return out
 }
+
+func TestResolveFiveDigitProductionRoomsAndPlayerDeath(t *testing.T) {
+	loaded := load.NewWorld()
+	loaded.Rooms["room:00001"] = model.Room{ID: "room:00001", DisplayName: "광장"}
+	loaded.Rooms["room:01008"] = model.Room{ID: "room:01008", DisplayName: "부활방"}
+	loaded.Players["player:alice"] = model.Player{
+		ID:          "player:alice",
+		DisplayName: "Alice",
+		CreatureID:  "creature:alice",
+		RoomID:      "room:00001",
+	}
+	loaded.Creatures["creature:alice"] = model.Creature{
+		ID:          "creature:alice",
+		Kind:        model.CreatureKindPlayer,
+		PlayerID:    "player:alice",
+		DisplayName: "Alice",
+		RoomID:      "room:00001",
+		Stats:       map[string]int{"hpMax": 100, "hpCurrent": 10},
+	}
+
+	w := NewWorld(loaded)
+	defer w.Close()
+	w.SetDBRoot(t.TempDir())
+
+	if room, ok := w.Room("room:1"); !ok || room.ID != "room:00001" {
+		t.Fatalf("Room(room:1) = %+v, ok=%v; want room:00001", room, ok)
+	}
+	if err := w.PlayerDeath("player:alice", ""); err != nil {
+		t.Fatalf("PlayerDeath error = %v", err)
+	}
+	p, ok := w.Player("player:alice")
+	if !ok || p.RoomID != "room:01008" {
+		t.Fatalf("after PlayerDeath player RoomID = %q, want room:01008", p.RoomID)
+	}
+	r1008, ok := w.Room("room:01008")
+	if !ok || len(r1008.PlayerIDs) != 1 || r1008.PlayerIDs[0] != "player:alice" {
+		t.Fatalf("room:01008 PlayerIDs = %v, want [player:alice]", r1008.PlayerIDs)
+	}
+	if err := w.MovePlayerToRoom("player:alice", "room:1"); err != nil {
+		t.Fatalf("MovePlayerToRoom(room:1) error = %v", err)
+	}
+	p, _ = w.Player("player:alice")
+	if p.RoomID != "room:00001" {
+		t.Fatalf("after MovePlayerToRoom(room:1) player RoomID = %q, want room:00001", p.RoomID)
+	}
+}
+
+func TestMergePlayerSaveUpdatesRoomOccupantsAndRehomesFloorObjects(t *testing.T) {
+	loaded := load.NewWorld()
+	loaded.Rooms["room:00001"] = model.Room{
+		ID:      "room:00001",
+		Objects: model.ObjectRefList{ObjectIDs: []model.ObjectInstanceID{"objinst:sword"}},
+	}
+	loaded.Rooms["room:00002"] = model.Room{ID: "room:00002"}
+	loaded.Players["player:alice"] = model.Player{
+		ID:          "player:alice",
+		DisplayName: "Alice",
+		CreatureID:  "creature:alice",
+		RoomID:      "room:00001",
+	}
+	loaded.Creatures["creature:alice"] = model.Creature{
+		ID:          "creature:alice",
+		Kind:        model.CreatureKindPlayer,
+		PlayerID:    "player:alice",
+		DisplayName: "Alice",
+		RoomID:      "room:00001",
+	}
+	loaded.Objects["objinst:sword"] = model.ObjectInstance{
+		ID:          "objinst:sword",
+		PrototypeID: "proto:sword",
+		Location:    model.ObjectLocation{RoomID: "room:00001"},
+	}
+
+	w := NewWorld(loaded)
+	defer w.Close()
+	w.SetDBRoot(t.TempDir())
+
+	savedCreature := model.Creature{
+		ID:          "creature:alice",
+		Kind:        model.CreatureKindPlayer,
+		PlayerID:    "player:alice",
+		DisplayName: "Alice",
+		RoomID:      "room:00002",
+		Inventory:   model.ObjectRefList{ObjectIDs: []model.ObjectInstanceID{"objinst:sword"}},
+	}
+	err := w.MergePlayerSaveIntoWorld(PlayerSaveData{
+		SchemaVersion: CurrentSaveSchemaVersion,
+		Player: model.Player{
+			ID:          "player:alice",
+			DisplayName: "Alice",
+			CreatureID:  "creature:alice",
+			RoomID:      "room:00002",
+		},
+		Creature: &savedCreature,
+		Objects: []model.ObjectInstance{
+			{
+				ID:          "objinst:sword",
+				PrototypeID: "proto:sword",
+				Location:    model.ObjectLocation{CreatureID: "creature:alice", Slot: "inventory"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("MergePlayerSaveIntoWorld error = %v", err)
+	}
+
+	r1, _ := w.Room("room:00001")
+	if len(r1.PlayerIDs) != 0 || len(r1.Objects.ObjectIDs) != 0 {
+		t.Fatalf("room:00001 after merge: players=%v objects=%v; want both empty", r1.PlayerIDs, r1.Objects.ObjectIDs)
+	}
+	r2, _ := w.Room("room:00002")
+	if len(r2.PlayerIDs) != 1 || r2.PlayerIDs[0] != "player:alice" {
+		t.Fatalf("room:00002 after merge: players=%v; want [player:alice]", r2.PlayerIDs)
+	}
+}

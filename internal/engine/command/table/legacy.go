@@ -55,14 +55,18 @@ func (a Analysis) HasIssues() bool {
 	return len(a.EmptyNames) > 0 || len(a.BrokenNames) > 0 || len(a.DuplicateNames) > 0
 }
 
-// LoadLegacyRegistry extracts src/global.c below root and builds an ordered
-// command registry using legacy cmdlist[] order.
+// LoadLegacyRegistry loads the built-in command table and builds an ordered
+// command registry.
 func LoadLegacyRegistry(root string) (commandspec.Registry, []extract.Entry, error) {
 	entries, err := extract.ExtractRoot(root)
 	if err != nil {
 		return commandspec.Registry{}, nil, err
 	}
+	return LoadRegistryFromEntries(entries)
+}
 
+// LoadRegistryFromEntries builds an ordered command registry from entries.
+func LoadRegistryFromEntries(entries []extract.Entry) (commandspec.Registry, []extract.Entry, error) {
 	registry, err := commandspec.NewRegistry(extract.CommandSpecs(entries))
 	if err != nil {
 		return commandspec.Registry{}, entries, fmt.Errorf("build command registry: %w", err)

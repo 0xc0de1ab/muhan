@@ -44,7 +44,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	sourceRoot := fs.String("source-root", "", "legacy Muhan source/data root (overrides -root)")
 	listen := fs.String("listen", defaultListenAddr, "TCP listen address")
 	wsListen := fs.String("ws-listen", "127.0.0.1:4041", "WebSocket listen address")
-	metricsListen := fs.String("metrics-listen", ":2112", "Prometheus metrics listen address")
+	metricsListen := fs.String("metrics-listen", "127.0.0.1:2112", "Prometheus metrics listen address")
 	actor := fs.String("actor", "", "temporary actor player ID for accepted sessions until login is ported")
 	ansi := fs.Bool("ansi", true, "emit ANSI color sequences for clients")
 	validate := fs.Bool("validate", false, "load and validate runtime inputs, then exit without listening")

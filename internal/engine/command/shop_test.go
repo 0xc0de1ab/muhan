@@ -788,7 +788,7 @@ func TestShopSellHandlerRejectsLegacyUnsupportedObjects(t *testing.T) {
 				proto.Properties["value"] = "39"
 				loaded.ObjectPrototypes[proto.ID] = proto
 			},
-			want: "전당포주인이 \"그런 쓰레기는 안사요!\"라고 말합니다.",
+			want: "전당포주인이 \"그런 쓰레기는 안사요!\"라고 말합니다.\n",
 		},
 		{
 			name: "event object",
@@ -797,7 +797,7 @@ func TestShopSellHandlerRejectsLegacyUnsupportedObjects(t *testing.T) {
 				object.Properties = map[string]string{"OEVENT": "1"}
 				loaded.Objects[object.ID] = object
 			},
-			want: "전당포주인이 \"그런건 안사요!\"라고 말합니다.",
+			want: "전당포주인이 \"그런건 안사요!\"라고 말합니다.\n",
 		},
 		{
 			name: "event object via flags property token",
@@ -806,7 +806,7 @@ func TestShopSellHandlerRejectsLegacyUnsupportedObjects(t *testing.T) {
 				object.Properties = map[string]string{"flags": "eventItem"}
 				loaded.Objects[object.ID] = object
 			},
-			want: "전당포주인이 \"그런건 안사요!\"라고 말합니다.",
+			want: "전당포주인이 \"그런건 안사요!\"라고 말합니다.\n",
 		},
 		{
 			name: "container with contents",
@@ -815,7 +815,7 @@ func TestShopSellHandlerRejectsLegacyUnsupportedObjects(t *testing.T) {
 				object.Contents = model.ObjectRefList{ObjectIDs: []model.ObjectInstanceID{"object:gem"}}
 				loaded.Objects[object.ID] = object
 			},
-			want: "전당포주인이 \"그 안에 뭔가가 들어있군요.\"라고 말합니다.",
+			want: "전당포주인이 \"그 안에 뭔가가 들어있군요.\"라고 말합니다.\n",
 		},
 		{
 			// C sell (command7.c:252-254): a weapon/armor with shotscur <= shotsmax/8
@@ -829,7 +829,7 @@ func TestShopSellHandlerRejectsLegacyUnsupportedObjects(t *testing.T) {
 				proto.Properties["shotsMax"] = "350" // max present, current absent (== shotscur 0)
 				loaded.ObjectPrototypes[proto.ID] = proto
 			},
-			want: "전당포주인이 \"그런 쓰레기는 안사요!\"라고 말합니다.",
+			want: "전당포주인이 \"그런 쓰레기는 안사요!\"라고 말합니다.\n",
 		},
 		{
 			name: "potion",
@@ -838,7 +838,7 @@ func TestShopSellHandlerRejectsLegacyUnsupportedObjects(t *testing.T) {
 				proto.Kind = model.ObjectKindPotion
 				loaded.ObjectPrototypes[proto.ID] = proto
 			},
-			want: "전당포주인이 \"두루마기나 독약같은것은 안사요!\"라고 말합니다.",
+			want: "전당포주인이 \"두루마기나 독약같은것은 안사요!\"라고 말합니다.\n",
 		},
 	}
 

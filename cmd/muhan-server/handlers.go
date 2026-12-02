@@ -50,7 +50,7 @@ func serverIsDM(world *state.World, ctx *enginecmd.Context) bool {
 		return false
 	}
 	class, ok := serverCreatureInt(creature, "class")
-	return ok && class == legacyLoginDMClass
+	return ok && class >= model.ClassSubDM
 }
 
 func commandHandlers(inputs runtimeInputs, optionalGroupMemory ...*game.GroupMemory) map[string]enginecmd.Handler {

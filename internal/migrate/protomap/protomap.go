@@ -225,7 +225,8 @@ func (s *Snapshot) mapObjectRecord(fileName, relPath string, index int, record c
 	if record.Weight != 0 {
 		properties["weight"] = strconv.Itoa(int(record.Weight))
 	}
-	addInt8Property(properties, "type", record.Type)
+	// Type 0 is legacy SHARP (sword/blade), so always persist even when zero.
+	properties["type"] = strconv.Itoa(int(record.Type))
 	addInt8Property(properties, "adjustment", record.Adjustment)
 	addInt16Property(properties, "shotsMax", record.ShotsMax)
 	addInt16Property(properties, "shotsCurrent", record.ShotsCurrent)

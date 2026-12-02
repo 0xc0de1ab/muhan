@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -249,7 +250,21 @@ func loadRooms(root string, summary *Summary, objectResolver protoresolve.Object
 					continue
 				}
 
-				// Overwrite the floor ObjectIDs
+				// Overwrite the floor ObjectIDs and remove unreferenced static floor objects.
+				savedIDSet := make(map[model.ObjectInstanceID]struct{}, len(saved.FloorObjectIDs)+len(saved.Objects))
+				for _, id := range saved.FloorObjectIDs {
+					savedIDSet[id] = struct{}{}
+				}
+				for _, obj := range saved.Objects {
+					savedIDSet[obj.ID] = struct{}{}
+				}
+				for _, oldID := range room.Objects.ObjectIDs {
+					if _, kept := savedIDSet[oldID]; !kept {
+						if existing, ok := summary.World.Objects[oldID]; ok && existing.Location.RoomID == saved.RoomID {
+							delete(summary.World.Objects, oldID)
+						}
+					}
+				}
 				room.Objects.ObjectIDs = saved.FloorObjectIDs
 				if len(saved.Properties) > 0 {
 					if room.Properties == nil {
@@ -266,6 +281,9 @@ func loadRooms(root string, summary *Summary, objectResolver protoresolve.Object
 					if err := obj.Validate(); err != nil {
 						summary.addError("validate_json_room_object", relPath, string(obj.ID), "", err.Error())
 						continue
+					}
+					if existing, exists := summary.World.Objects[obj.ID]; exists {
+						unlinkLoadObjectHolder(summary.World, obj.ID, existing.Location)
 					}
 					summary.World.Objects[obj.ID] = obj
 				}
@@ -366,6 +384,15 @@ func loadPlayers(root string, summary *Summary, objectResolver protoresolve.Obje
 			for _, obj := range objects {
 				if obj.Location.RoomID != "" {
 					obj.Location.RoomID = canonicalRoomID(obj.Location.RoomID)
+				}
+				if existing, exists := summary.World.Objects[obj.ID]; exists {
+					if err := obj.Validate(); err != nil {
+						summary.addError("add_player_object", relPath, string(obj.ID), "", err.Error())
+						continue
+					}
+					unlinkLoadObjectHolder(summary.World, obj.ID, existing.Location)
+					summary.World.Objects[obj.ID] = obj
+					continue
 				}
 				if err := summary.World.AddObjectInstance(obj); err != nil {
 					summary.addError("add_player_object", relPath, string(obj.ID), "", err.Error())
@@ -523,6 +550,16 @@ func loadJSONBanks(root string, summary *Summary) map[string]bool {
 		}
 
 		for _, obj := range bundle.Objects {
+			if existing, exists := summary.World.Objects[obj.ID]; exists {
+				if err := obj.Validate(); err != nil {
+					summary.addError("add_json_bank_object", relPath, string(obj.ID), "", err.Error())
+					continue
+				}
+				unlinkLoadObjectHolder(summary.World, obj.ID, existing.Location)
+				summary.World.Objects[obj.ID] = obj
+				summary.Counts.BankObjects++
+				continue
+			}
 			if err := summary.World.AddObjectInstance(obj); err != nil {
 				summary.addError("add_json_bank_object", relPath, string(obj.ID), "", err.Error())
 			} else {
@@ -696,4 +733,47 @@ func displayPath(root, path string) string {
 		return filepath.ToSlash(path)
 	}
 	return filepath.ToSlash(rel)
+}
+
+func unlinkLoadObjectHolder(world *World, objectID model.ObjectInstanceID, loc model.ObjectLocation) {
+	if world == nil || objectID.IsZero() {
+		return
+	}
+	if !loc.RoomID.IsZero() {
+		if r, ok := world.Rooms[loc.RoomID]; ok {
+			r.Objects.ObjectIDs = slices.DeleteFunc(r.Objects.ObjectIDs, func(id model.ObjectInstanceID) bool {
+				return id == objectID
+			})
+			world.Rooms[loc.RoomID] = r
+		}
+	}
+	if !loc.ContainerID.IsZero() {
+		if parent, ok := world.Objects[loc.ContainerID]; ok {
+			parent.Contents.ObjectIDs = slices.DeleteFunc(parent.Contents.ObjectIDs, func(id model.ObjectInstanceID) bool {
+				return id == objectID
+			})
+			world.Objects[loc.ContainerID] = parent
+		}
+	}
+	if !loc.CreatureID.IsZero() {
+		if crt, ok := world.Creatures[loc.CreatureID]; ok {
+			crt.Inventory.ObjectIDs = slices.DeleteFunc(crt.Inventory.ObjectIDs, func(id model.ObjectInstanceID) bool {
+				return id == objectID
+			})
+			for slot, equippedID := range crt.Equipment {
+				if equippedID == objectID {
+					delete(crt.Equipment, slot)
+				}
+			}
+			world.Creatures[loc.CreatureID] = crt
+		}
+	}
+	if !loc.BankID.IsZero() {
+		if bank, ok := world.Banks[loc.BankID]; ok {
+			bank.Objects.ObjectIDs = slices.DeleteFunc(bank.Objects.ObjectIDs, func(id model.ObjectInstanceID) bool {
+				return id == objectID
+			})
+			world.Banks[loc.BankID] = bank
+		}
+	}
 }

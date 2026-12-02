@@ -179,13 +179,6 @@ func TestHelpHandlerPaginatesLongHelpLikeLegacyViewFile(t *testing.T) {
 func TestHelpHandlerResolvesSpellSpecificHelp(t *testing.T) {
 	root := t.TempDir()
 	writeLegacyHelpFixture(t, root, "spell.0", "회복 주술 도움말\n")
-	writeLegacySourceFixture(t, root, "src/mtype.h", "#define SVIGOR 0\n")
-	writeLegacySourceFixture(t, root, "src/global.c", `
-} spllist[] = {
-	{ "회복", SVIGOR, vigor, 1 },
-	{ "@", -1,0,0 }
-};
-`)
 	registry := helpTestRegistry(t)
 
 	var ctx Context

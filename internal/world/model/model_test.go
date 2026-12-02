@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 )
 
@@ -234,5 +235,19 @@ func TestBoardPostValidateAllowsEmptyLegacyTitle(t *testing.T) {
 	}
 	if err := post.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWeaponProficiencyPercentHighAndNegativeBounds(t *testing.T) {
+	for _, class := range []int{ClassFighter, ClassBarbarian, ClassThief, ClassCleric, ClassMage} {
+		if got := WeaponProficiencyPercent(class, -100); got != 0 {
+			t.Fatalf("class %d negative raw = %d, want 0", class, got)
+		}
+		for _, raw := range []int{500_000_000, 1_000_000_000, math.MaxInt} {
+			got := WeaponProficiencyPercent(class, raw)
+			if got != 100 {
+				t.Fatalf("class %d raw %d = %d, want 100", class, raw, got)
+			}
+		}
 	}
 }

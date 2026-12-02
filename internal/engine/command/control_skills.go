@@ -155,8 +155,11 @@ func NewPobackHandlerWithDeathFinalizer(world PobackWorld, finalizer AttackDeath
 		}
 
 		weapon, stopped, err := bashMaybeSpendWield(ctx, world, actor, weapon)
-		if err != nil || stopped {
+		if err != nil {
 			return StatusDefault, err
+		}
+		if stopped {
+			return StatusDefault, world.SetCreatureCooldown(actor.ID, pobackCooldownKey, now, pobackCooldownSeconds(actor))
 		}
 
 		damage := pobackDamage(world, actor, weapon)

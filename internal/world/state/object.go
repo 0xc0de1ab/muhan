@@ -264,7 +264,11 @@ func (w *World) UpdateObjectInstance(object model.ObjectInstance) error {
 	}
 	w.lockDomains(true, true, true, true, true, true, true)
 	defer w.unlockDomains(true, true, true, true, true, true, true)
+	if prev, ok := w.objects[object.ID]; ok {
+		w.markObjectLocationDirtyLocked(prev.Location, map[model.ObjectInstanceID]struct{}{})
+	}
 	w.objects[object.ID] = object
+	w.markObjectLocationDirtyLocked(object.Location, map[model.ObjectInstanceID]struct{}{})
 	return nil
 }
 
@@ -286,6 +290,7 @@ func (w *World) UpdateObjectTags(objectID model.ObjectInstanceID, add []string, 
 	}
 	object.Metadata.Tags = addMetadataTags(removeMetadataTags(object.Metadata.Tags, remove), add)
 	w.objects[objectID] = object
+	w.markObjectLocationDirtyLocked(object.Location, map[model.ObjectInstanceID]struct{}{})
 	return cloneObject(object), nil
 }
 
@@ -307,6 +312,7 @@ func (w *World) SetObjectDisplayName(objectID model.ObjectInstanceID, name strin
 	}
 	object.DisplayNameOverride = name
 	w.objects[objectID] = object
+	w.markObjectLocationDirtyLocked(object.Location, map[model.ObjectInstanceID]struct{}{})
 	return cloneObject(object), nil
 }
 
@@ -340,6 +346,7 @@ func (w *World) SetObjectProperty(objectID model.ObjectInstanceID, key string, v
 		object.Properties[key] = value
 	}
 	w.objects[objectID] = object
+	w.markObjectLocationDirtyLocked(object.Location, map[model.ObjectInstanceID]struct{}{})
 	return cloneObject(object), nil
 }
 

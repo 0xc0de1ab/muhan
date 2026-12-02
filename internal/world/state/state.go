@@ -109,21 +109,26 @@ type World struct {
 	// Protected by dedicated dirtyMu (not world.mu) to:
 	// - Prevent deadlocks when Mark*Dirty called from inside mutation critical sections (world.mu held).
 	// - Reduce contention on hot world lock for high-frequency marks (gold, hp, inventory moves).
-	playerDirty map[model.PlayerID]int64
-	bankDirty   map[model.BankID]int64
-	// D: Room floor objects dirty tracking (biggest remaining durability gap from review).
-	// When objects move to/from a room (drop, get from ground, corpse drop, gold drop to room etc.)
-	// we mark the room so its floor contents (including containers' contents) get persisted in sidecar.
+	playerDirty     map[model.PlayerID]int64
+	bankDirty       map[model.BankID]int64
 	roomObjectDirty map[model.RoomID]int64
-	// C: Board posts + family news dirty tracking (Package C runtime persistence).
-	// Marked at mutation time (new post via appendBoardPost, toggle delete, family news change).
-	// Enables FlushDirtyBoardsAndFamilyNews + sidecar JSON + startup restore (like B/D).
 	boardDirty      map[string]int64 // legacy board dir e.g. "info", "family1", "user", "notice", "family"
 	familyNewsDirty map[int]int64    // family ID (1..N)
-	dirtyMu         sync.Mutex       // protects only the *Dirty maps
+
+	nextDirtySeq       uint64
+	playerDirtySeq     map[model.PlayerID]uint64
+	bankDirtySeq       map[model.BankID]uint64
+	roomObjectDirtySeq map[model.RoomID]uint64
+	boardDirtySeq      map[string]uint64
+	familyNewsDirtySeq map[int]uint64
+	dirtyMu            sync.Mutex // protects only the *Dirty maps
 
 	// B: Minimal background save queue (C phase start)
-	saveQueue chan saveRequest
+	boardFileMu sync.Mutex
+	saveQueueMu sync.RWMutex
+	saveClosed  bool
+	saveQueue   chan saveRequest
+	saveDone    chan struct{}
 }
 
 type saveRequest struct {
@@ -220,16 +225,21 @@ func NewWorld(src *load.World) *World {
 		randomUpdateInterval: 20,
 		txInterval:           3600,
 
-		playerDirty:     make(map[model.PlayerID]int64),
-		bankDirty:       make(map[model.BankID]int64),
-		roomObjectDirty: make(map[model.RoomID]int64),
-
-		boardDirty:      make(map[string]int64),
-		familyNewsDirty: make(map[int]int64),
+		playerDirty:        make(map[model.PlayerID]int64),
+		bankDirty:          make(map[model.BankID]int64),
+		roomObjectDirty:    make(map[model.RoomID]int64),
+		boardDirty:         make(map[string]int64),
+		familyNewsDirty:    make(map[int]int64),
+		playerDirtySeq:     make(map[model.PlayerID]uint64),
+		bankDirtySeq:       make(map[model.BankID]uint64),
+		roomObjectDirtySeq: make(map[model.RoomID]uint64),
+		boardDirtySeq:      make(map[string]uint64),
+		familyNewsDirtySeq: make(map[int]uint64),
 
 		saveQueue: make(chan saveRequest, 128),
+		saveDone:  make(chan struct{}),
 	}
-	go w.backgroundSaver()
+	go w.backgroundSaver(w.saveQueue, w.saveDone)
 	if src == nil {
 		return w
 	}
@@ -315,18 +325,28 @@ func boolInt(value bool) int {
 }
 
 func stateProficiencyRank(value int, table [12]int64) int {
-	rank := 100
-	i := 10
-	for i = 0; i < 11; i++ {
+	if value <= 0 {
+		return 0
+	}
+	if int64(value) >= table[10] {
+		return 100
+	}
+	for i := 0; i < 10; i++ {
 		if int64(value) < table[i+1] {
-			rank = 10 * i
-			break
+			rank := 10 * i
+			if table[i+1] > table[i] {
+				rank += int((int64(value) - table[i]) * 10 / (table[i+1] - table[i]))
+			}
+			if rank < 0 {
+				return 0
+			}
+			if rank > 100 {
+				return 100
+			}
+			return rank
 		}
 	}
-	if table[i+1] > table[i] {
-		rank += int((int64(value) - table[i]) * 10 / (table[i+1] - table[i]))
-	}
-	return rank
+	return 100
 }
 
 var stateLegacyBonusTable = [...]int{
@@ -661,9 +681,20 @@ var FlagAliasMap = map[string][]string{
 	"reflection": {"reflect", "reflection", "preflect"},
 	"preflect":   {"reflect", "reflection", "preflect"},
 
-	"slayer": {"slayer", "slay", "pslaye"},
-	"slay":   {"slayer", "slay", "pslaye"},
-	"pslaye": {"slayer", "slay", "pslaye"},
+	"slayer":   {"slayer", "slay", "accurate", "pslaye"},
+	"slay":     {"slayer", "slay", "accurate", "pslaye"},
+	"accurate": {"slayer", "slay", "accurate", "pslaye"},
+	"pslaye":   {"slayer", "slay", "accurate", "pslaye"},
+
+	"shadow":      {"shadow", "shadowclone", "pshadow"},
+	"shadowclone": {"shadow", "shadowclone", "pshadow"},
+	"pshadow":     {"shadow", "shadowclone", "pshadow"},
+
+	"absorb":  {"absorb", "pabsorb"},
+	"pabsorb": {"absorb", "pabsorb"},
+
+	"choi":  {"choi", "pchoi"},
+	"pchoi": {"choi", "pchoi"},
 
 	"angel":  {"angel", "pangel"},
 	"pangel": {"angel", "pangel"},
@@ -998,54 +1029,110 @@ func cloneRawFields(fields map[string][]byte) map[string][]byte {
 // FlushSaveQueue waits until all save requests already queued for this world
 // have been processed by the background saver.
 func (w *World) FlushSaveQueue() {
-	if w == nil || w.saveQueue == nil {
+	if w == nil {
 		return
 	}
+	w.saveQueueMu.RLock()
+	if w.saveClosed || w.saveQueue == nil {
+		w.saveQueueMu.RUnlock()
+		return
+	}
+	ch := w.saveQueue
 	done := make(chan struct{})
-	w.saveQueue <- saveRequest{done: done}
+	ch <- saveRequest{done: done}
+	w.saveQueueMu.RUnlock()
 	<-done
 }
 
 // Close gracefully stops the background saver and cleans up resources.
 func (w *World) Close() {
-	if w == nil || w.saveQueue == nil {
+	if w == nil {
 		return
 	}
-	w.FlushSaveQueue()
-	close(w.saveQueue)
-	w.saveQueue = nil
+	w.saveQueueMu.Lock()
+	if w.saveClosed || w.saveQueue == nil {
+		w.saveQueueMu.Unlock()
+		return
+	}
+	w.saveClosed = true
+	ch := w.saveQueue
+	saveDone := w.saveDone
+	w.saveQueueMu.Unlock()
+
+	done := make(chan struct{})
+	ch <- saveRequest{done: done}
+	<-done
+	close(ch)
+	if saveDone != nil {
+		<-saveDone
+	}
+}
+
+// WithBoardFileLock serializes board_index reads and writes on disk across
+// board command handlers and background sidecar exports.
+func (w *World) WithBoardFileLock(fn func() error) error {
+	if fn == nil {
+		return nil
+	}
+	if w == nil {
+		return fn()
+	}
+	w.boardFileMu.Lock()
+	defer w.boardFileMu.Unlock()
+	return fn()
+}
+
+func (w *World) syncVerifyFamilyNewsSaved(familyID int) {
+	if w == nil || familyID <= 0 {
+		return
+	}
+	w.dirtyMu.Lock()
+	seq := w.familyNewsDirtySeq[familyID]
+	w.dirtyMu.Unlock()
+
+	dbRoot := w.DBRoot()
+	if dbRoot == "" {
+		return
+	}
+	if _, ok, err := LoadFamilyNews(dbRoot, familyID); err != nil {
+		log.Printf("[PERSIST] background LoadFamilyNews %d failed: %v", familyID, err)
+	} else if ok {
+		w.dirtyMu.Lock()
+		if w.familyNewsDirtySeq[familyID] == seq {
+			delete(w.familyNewsDirty, familyID)
+			delete(w.familyNewsDirtySeq, familyID)
+		}
+		w.dirtyMu.Unlock()
+	}
 }
 
 // QueueSave enqueues a save request (non-blocking best effort).
 func (w *World) QueueSave(playerID model.PlayerID, bankID model.BankID) {
-	if w.saveQueue == nil {
-		// Channel closed (post-Close): fall back to synchronous save.
-		if !playerID.IsZero() {
-			if err := w.SavePlayer(playerID); err != nil {
-				log.Printf("[PERSIST] ERROR QueueSave after close SavePlayer %s: %v", playerID, err)
-			}
-		}
-		if bankID != "" {
-			if err := w.SaveBank(bankID); err != nil {
-				log.Printf("[PERSIST] ERROR QueueSave after close SaveBank %s: %v", bankID, err)
-			}
-		}
+	if w == nil {
 		return
 	}
-	select {
-	case w.saveQueue <- saveRequest{playerID: playerID, bankID: bankID}:
-	default:
-
-		log.Printf("[PERSIST] WARN QueueSave fallback sync (queue full) for player=%s bank=%s", playerID, bankID)
-		if !playerID.IsZero() {
-			if err := w.SavePlayer(playerID); err != nil {
-				log.Printf("[PERSIST] ERROR fallback SavePlayer %s: %v", playerID, err)
-			}
+	w.saveQueueMu.RLock()
+	if !w.saveClosed && w.saveQueue != nil {
+		select {
+		case w.saveQueue <- saveRequest{playerID: playerID, bankID: bankID}:
+			w.saveQueueMu.RUnlock()
+			return
+		default:
+			w.saveQueueMu.RUnlock()
+			log.Printf("[PERSIST] WARN QueueSave fallback sync (queue full) for player=%s bank=%s", playerID, bankID)
 		}
-		if bankID != "" {
-			if err := w.SaveBank(bankID); err != nil {
-				log.Printf("[PERSIST] ERROR fallback SaveBank %s: %v", bankID, err)
-			}
+	} else {
+		w.saveQueueMu.RUnlock()
+	}
+
+	if !playerID.IsZero() {
+		if err := w.SavePlayer(playerID); err != nil {
+			log.Printf("[PERSIST] ERROR fallback SavePlayer %s: %v", playerID, err)
+		}
+	}
+	if bankID != "" {
+		if err := w.SaveBank(bankID); err != nil {
+			log.Printf("[PERSIST] ERROR fallback SaveBank %s: %v", bankID, err)
 		}
 	}
 }

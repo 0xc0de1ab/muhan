@@ -413,7 +413,7 @@ func TestUpdatePlayerStatuses_StatusExpiration(t *testing.T) {
 			"level":        20,
 			"dexterity":    20,
 			"strength":     20,
-			"pdice":        10,
+			"pDice":        10,
 			"hpMax":        500,
 			"mpMax":        200,
 			"thaco":        15,
@@ -456,8 +456,8 @@ func TestUpdatePlayerStatuses_StatusExpiration(t *testing.T) {
 	if str := cUpdated.Stats["strength"]; str != 17 {
 		t.Errorf("expected strength to be 17, got %d", str)
 	}
-	if pdice := cUpdated.Stats["pdice"]; pdice != 8 {
-		t.Errorf("expected pdice to be 8, got %d", pdice)
+	if pdice := cUpdated.Stats["pDice"]; pdice != 8 {
+		t.Errorf("expected pDice to be 8, got %d", pdice)
 	}
 	if hpMax := cUpdated.Stats["hpMax"]; hpMax != 450 {
 		t.Errorf("expected hpMax to be 450, got %d", hpMax)
@@ -782,7 +782,7 @@ func TestUpdatePlayerStatuses_PoisonAndDisease(t *testing.T) {
 	if !strings.Contains(msgs, "병이 당신의 마음을 잠식합니다") || !strings.Contains(msgs, "몸이 피로해 집니다") {
 		t.Errorf("expected disease messages, got %q", msgs)
 	}
-	if _, ok := w.cooldowns["creature:alice"]["cooldown:attack"]; !ok {
+	if _, ok := w.cooldowns["creature:alice"]["attack"]; !ok {
 		t.Errorf("expected attack cooldown to be set due to disease")
 	}
 }

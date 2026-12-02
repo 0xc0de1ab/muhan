@@ -11,14 +11,19 @@ import (
 // MarkPlayerDirty marks a player as needing persistence.
 // This should be called at mutation time (preferred over marking inside Save*).
 func (w *World) MarkPlayerDirty(pid model.PlayerID) {
-	if pid.IsZero() {
+	if w == nil || pid.IsZero() {
 		return
 	}
 	w.dirtyMu.Lock()
 	if w.playerDirty == nil {
 		w.playerDirty = make(map[model.PlayerID]int64)
 	}
+	if w.playerDirtySeq == nil {
+		w.playerDirtySeq = make(map[model.PlayerID]uint64)
+	}
+	w.nextDirtySeq++
 	w.playerDirty[pid] = time.Now().Unix()
+	w.playerDirtySeq[pid] = w.nextDirtySeq
 	w.dirtyMu.Unlock()
 }
 
@@ -60,14 +65,15 @@ func (w *World) EnsurePlayerBankRoot(playerID model.PlayerID) (model.BankAccount
 	}
 	ownerName := statePlayerBankOwnerName(player, playerID)
 	bankID := model.BankID("bank:player:" + ownerName)
-	if account, ok := w.banks[bankID]; ok {
-		for _, objectID := range account.Objects.ObjectIDs {
+	existing, hasExisting := w.banks[bankID]
+	if hasExisting {
+		for _, objectID := range existing.Objects.ObjectIDs {
 			if objectID.IsZero() {
 				continue
 			}
 			if root, found := w.objects[objectID]; found {
 				w.unlockDomains(true, true, true, true, true, true, true)
-				return cloneBankAccount(account), cloneObject(root), nil
+				return cloneBankAccount(existing), cloneObject(root), nil
 			}
 		}
 	}
@@ -97,12 +103,28 @@ func (w *World) EnsurePlayerBankRoot(playerID model.PlayerID) (model.BankAccount
 			"OCONTN":       "1",
 		},
 	}
-	account := model.BankAccount{
-		ID:            bankID,
-		Kind:          "player",
-		OwnerName:     ownerName,
-		OwnerPlayerID: playerID,
-		Objects:       model.ObjectRefList{ObjectIDs: []model.ObjectInstanceID{rootID}},
+	var account model.BankAccount
+	if hasExisting {
+		account = cloneBankAccount(existing)
+		account.ID = bankID
+		if account.Kind == "" {
+			account.Kind = "player"
+		}
+		if account.OwnerName == "" {
+			account.OwnerName = ownerName
+		}
+		if account.OwnerPlayerID.IsZero() {
+			account.OwnerPlayerID = playerID
+		}
+		account.Objects.ObjectIDs = []model.ObjectInstanceID{rootID}
+	} else {
+		account = model.BankAccount{
+			ID:            bankID,
+			Kind:          "player",
+			OwnerName:     ownerName,
+			OwnerPlayerID: playerID,
+			Objects:       model.ObjectRefList{ObjectIDs: []model.ObjectInstanceID{rootID}},
+		}
 	}
 	w.objects[rootID] = root
 	w.banks[bankID] = account
@@ -239,10 +261,11 @@ func (w *World) MovePlayerToRoom(playerID model.PlayerID, roomID model.RoomID) e
 	if !ok {
 		return fmt.Errorf("move player %q to room %q: player not found", playerID, roomID)
 	}
-	toRoom, ok := w.rooms[roomID]
+	resolvedRoomID, toRoom, ok := w.resolveRoomLocked(roomID)
 	if !ok {
 		return fmt.Errorf("move player %q to room %q: target room not found", playerID, roomID)
 	}
+	roomID = resolvedRoomID
 
 	var creature model.Creature
 	hasCreature := false
@@ -353,6 +376,38 @@ func (w *World) PreparePlayerSuicide(playerID model.PlayerID, requestedAt int64)
 	w.creatures[creature.ID] = creature
 	w.MarkPlayerDirty(playerID)
 	return clonePlayer(player), cloneCreature(creature), nil
+}
+
+// RollbackPlayerSuicide clears the pending-suicide state if a file/family cleanup step fails.
+func (w *World) RollbackPlayerSuicide(playerID model.PlayerID) error {
+	if w == nil {
+		return fmt.Errorf("rollback player %q suicide: world state is nil", playerID)
+	}
+	if playerID.IsZero() {
+		return fmt.Errorf("rollback player suicide: player id is required")
+	}
+
+	w.lockDomains(true, true, true, true, true, true, true)
+	defer w.unlockDomains(true, true, true, true, true, true, true)
+
+	player, ok := w.players[playerID]
+	if !ok {
+		return fmt.Errorf("rollback player %q suicide: player not found", playerID)
+	}
+	player.Metadata.Tags = removeMetadataTags(player.Metadata.Tags, []string{stateSuicidePendingTag})
+	w.players[playerID] = player
+
+	if !player.CreatureID.IsZero() {
+		if creature, ok := w.creatures[player.CreatureID]; ok {
+			creature.Metadata.Tags = removeMetadataTags(creature.Metadata.Tags, []string{stateSuicidePendingTag})
+			if creature.Properties != nil {
+				delete(creature.Properties, stateSuicideRequestedAtProperty)
+			}
+			w.creatures[creature.ID] = creature
+		}
+	}
+	w.MarkPlayerDirty(playerID)
+	return nil
 }
 
 // UpdateFamilyMemberAfterClassChange mirrors C edit_member(name, class,
@@ -499,6 +554,7 @@ func (w *World) UpdatePlayerTags(playerID model.PlayerID, add []string, remove [
 	}
 	player.Metadata.Tags = addMetadataTags(removeMetadataTags(player.Metadata.Tags, remove), add)
 	w.players[playerID] = player
+	w.MarkPlayerDirty(playerID)
 	return clonePlayer(player), nil
 }
 

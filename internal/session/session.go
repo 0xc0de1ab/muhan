@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/0xc0de1ab/muhan/internal/protocol"
@@ -16,6 +18,7 @@ import (
 const (
 	DefaultReadBufferSize = 128
 	MaxInputLineBytes     = 4096
+	DefaultWriteTimeout   = 5 * time.Second
 )
 
 type Option func(*Session)
@@ -23,6 +26,12 @@ type Option func(*Session)
 func WithReadBufferSize(size int) Option {
 	return func(s *Session) {
 		s.readBufferSize = size
+	}
+}
+
+func WithWriteTimeout(d time.Duration) Option {
+	return func(s *Session) {
+		s.writeTimeout = d
 	}
 }
 
@@ -41,12 +50,17 @@ type Session struct {
 	commands <-chan Command
 
 	readBufferSize int
+	writeTimeout   time.Duration
 	limiter        *rateLimiter
 
-	mu          sync.Mutex
-	closeOnce   sync.Once
-	closedEvent sync.Once
-	closed      atomic.Bool
+	mu           sync.Mutex
+	writeMu      sync.Mutex
+	closeOnce    sync.Once
+	closedEvent  sync.Once
+	closed       atomic.Bool
+	lastThrottle time.Time
+	atPrompt     bool
+	lastPrompt   string
 }
 
 func New(id ID, conn net.Conn, events chan<- Event, commands <-chan Command, opts ...Option) (*Session, error) {
@@ -70,6 +84,7 @@ func New(id ID, conn net.Conn, events chan<- Event, commands <-chan Command, opt
 		events:         events,
 		commands:       commands,
 		readBufferSize: DefaultReadBufferSize,
+		writeTimeout:   DefaultWriteTimeout,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -152,9 +167,16 @@ func (s *Session) readLoop(ctx context.Context) error {
 			lines := s.feedInput(buf[:n])
 			for _, line := range lines {
 				line = truncateUTF8(line, MaxInputLineBytes)
+				s.mu.Lock()
+				s.atPrompt = false
+				s.mu.Unlock()
 				// Per-session rate limiter: reject commands exceeding burst/sustained limits.
-				if s.limiter != nil && !s.limiter.allow(nowFunc()) {
-					_ = writeAll(s.conn, []byte(ThrottleMessage))
+				now := nowFunc()
+				if s.limiter != nil && !s.limiter.allow(now) {
+					if s.lastThrottle.IsZero() || now.Sub(s.lastThrottle) >= s.limiter.window {
+						s.lastThrottle = now
+						_ = s.writeConn([]byte(ThrottleMessage))
+					}
 					continue
 				}
 				if !s.emit(ctx, Event{SessionID: s.id, Kind: EventLine, Line: line}) {
@@ -196,11 +218,31 @@ func (s *Session) applyCommand(ctx context.Context, cmd Command) error {
 	if cmd.SetCallback != nil {
 		s.state.SetCallback(cmd.SetCallback.Name, cmd.SetCallback.Param)
 	}
-	if cmd.Write != "" {
-		s.state.AppendOutput(cmd.Write)
-	}
 	if cmd.Prompt != "" {
+		if cmd.Write != "" {
+			s.state.AppendOutput(cmd.Write)
+			if needsPromptNewline(cmd.Write, cmd.Prompt) {
+				s.state.AppendOutput("\n")
+			}
+		}
 		s.state.AppendOutput(cmd.Prompt)
+		s.atPrompt = true
+		s.lastPrompt = cmd.Prompt
+	} else if cmd.Write != "" {
+		if s.atPrompt {
+			if !startsWithNewline(cmd.Write) {
+				s.state.AppendOutput("\n")
+			}
+			s.state.AppendOutput(cmd.Write)
+			if !endsWithVisibleNewline(cmd.Write) {
+				s.state.AppendOutput("\n")
+			}
+			if s.lastPrompt != "" {
+				s.state.AppendOutput(s.lastPrompt)
+			}
+		} else {
+			s.state.AppendOutput(cmd.Write)
+		}
 	}
 	out = s.state.DrainAllOutput()
 	if cmd.Close {
@@ -209,7 +251,7 @@ func (s *Session) applyCommand(ctx context.Context, cmd Command) error {
 	s.mu.Unlock()
 
 	if len(out) > 0 {
-		if err := writeAll(s.conn, out); err != nil {
+		if err := s.writeConn(out); err != nil {
 			return s.handleIOError(ctx, err)
 		}
 	}
@@ -221,10 +263,64 @@ func (s *Session) applyCommand(ctx context.Context, cmd Command) error {
 	return nil
 }
 
+func startsWithNewline(s string) bool {
+	return strings.HasPrefix(s, "\n") || strings.HasPrefix(s, "\r")
+}
+
+func needsPromptNewline(write, prompt string) bool {
+	if write == "" || prompt == "" {
+		return false
+	}
+	if strings.HasPrefix(prompt, "\n") || strings.HasPrefix(prompt, "\r") {
+		return false
+	}
+	return !endsWithVisibleNewline(write)
+}
+
+func endsWithVisibleNewline(s string) bool {
+	var last byte
+	hasVisible := false
+	for i := 0; i < len(s); {
+		if s[i] == '\x1b' && i+1 < len(s) && s[i+1] == '[' {
+			j := i + 2
+			for j < len(s) && !(s[j] >= '@' && s[j] <= '~') {
+				j++
+			}
+			if j < len(s) {
+				i = j + 1
+				continue
+			}
+		}
+		last = s[i]
+		hasVisible = true
+		i++
+	}
+	return hasVisible && (last == '\n' || last == '\r')
+}
+
+func (s *Session) writeConn(data []byte) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if s.closed.Load() {
+		return net.ErrClosed
+	}
+	if s.writeTimeout > 0 {
+		_ = s.conn.SetWriteDeadline(time.Now().Add(s.writeTimeout))
+		defer func() {
+			_ = s.conn.SetWriteDeadline(time.Time{})
+		}()
+	}
+	return writeAll(s.conn, data)
+}
+
 func (s *Session) feedInput(data []byte) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.state.FeedInput(data)
+	lines := s.state.FeedInput(data)
+	for range lines {
+		_, _ = s.state.NextLine()
+	}
+	return lines
 }
 
 func (s *Session) closeState() {

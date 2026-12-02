@@ -14,6 +14,7 @@ import (
 	"github.com/0xc0de1ab/muhan/internal/metrics"
 	"github.com/0xc0de1ab/muhan/internal/persist/legacykr"
 	"github.com/0xc0de1ab/muhan/internal/session"
+	"github.com/0xc0de1ab/muhan/internal/textfmt"
 	"github.com/0xc0de1ab/muhan/internal/world/model"
 	"github.com/0xc0de1ab/muhan/internal/world/state"
 )
@@ -59,6 +60,7 @@ type Loop struct {
 	lastInputTime map[session.ID]int64
 	lastCommand   map[session.ID]string
 	activeEffects map[model.CreatureID]map[string]int64
+	onClose       func(session.ID)
 }
 
 type binding struct {
@@ -113,6 +115,12 @@ func WithPromptPolicy(policy PromptPolicy) Option {
 func WithUnauthenticatedLineHandler(handler UnauthenticatedLineHandler) Option {
 	return func(l *Loop) {
 		l.unauth = handler
+	}
+}
+
+func WithSessionCloseHandler(handler func(session.ID)) Option {
+	return func(l *Loop) {
+		l.onClose = handler
 	}
 }
 
@@ -236,11 +244,35 @@ func (l *Loop) UnregisterSession(id session.ID) {
 		return
 	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
+	b, exists := l.sessions[id]
+	if !exists {
+		l.mu.Unlock()
+		return
+	}
 	delete(l.sessions, id)
 	delete(l.pending, id)
 	delete(l.lastInputTime, id)
 	delete(l.lastCommand, id)
+	onClose := l.onClose
+	l.mu.Unlock()
+
+	if b.actorID != "" {
+		playerID := model.PlayerID(b.actorID)
+		creatureID := model.CreatureID(playerID)
+		if l.world != nil {
+			if p, ok := l.world.Player(playerID); ok && !p.CreatureID.IsZero() {
+				creatureID = p.CreatureID
+			}
+		}
+		l.mu.Lock()
+		delete(l.activeEffects, creatureID)
+		delete(l.activeEffects, model.CreatureID(playerID))
+		l.mu.Unlock()
+	}
+
+	if onClose != nil {
+		onClose(id)
+	}
 	metrics.ActiveSessions.Dec()
 }
 
@@ -290,12 +322,14 @@ func (l *Loop) TickAt(t int64) {
 	// Combined with activity check for efficiency.
 	if l.world != nil && t%300 == 0 {
 		hasRecentActivity := false
+		l.mu.RLock()
 		for _, last := range l.lastInputTime {
 			if t-last < 600 {
 				hasRecentActivity = true
 				break
 			}
 		}
+		l.mu.RUnlock()
 		if hasRecentActivity {
 			// Use dirty-based flush when possible (B big expansion)
 			if err := l.world.FlushDirtyPlayersAndBanks(t - 600); err != nil {
@@ -372,7 +406,9 @@ func (l *Loop) handleLine(ctx context.Context, event session.Event) error {
 
 	if pending, ok := l.pendingLineHandler(event.SessionID); ok {
 		commandCtx := l.newCommandContext(ctx, event.SessionID, b.actorID)
+		wasAlive := l.hasLivingCreature(b.actorID)
 		status, err := pending(commandCtx, event.Line)
+		l.finalizeUnexpectedPlayerDeath(b.actorID, wasAlive, status)
 		return l.sendCommandResult(ctx, event.SessionID, b.commands, commandCtx, status, err)
 	}
 
@@ -386,8 +422,41 @@ func (l *Loop) handleLine(ctx context.Context, event session.Event) error {
 		return l.sendCommandResult(ctx, event.SessionID, b.commands, commandCtx, enginecmd.StatusPrompt, nil)
 	}
 
+	wasAlive := l.hasLivingCreature(b.actorID)
 	status, err := l.dispatcher.DispatchLine(commandCtx, line)
+	l.finalizeUnexpectedPlayerDeath(b.actorID, wasAlive, status)
 	return l.sendCommandResult(ctx, event.SessionID, b.commands, commandCtx, status, err)
+}
+
+func (l *Loop) hasLivingCreature(actorID string) bool {
+	if l == nil || l.world == nil || strings.TrimSpace(actorID) == "" {
+		return false
+	}
+	p, ok := l.world.Player(model.PlayerID(actorID))
+	if !ok || p.CreatureID.IsZero() {
+		return false
+	}
+	c, ok := l.world.Creature(p.CreatureID)
+	if !ok {
+		return false
+	}
+	return c.Stats["hpCurrent"] > 0
+}
+
+func (l *Loop) finalizeUnexpectedPlayerDeath(actorID string, wasAlive bool, status enginecmd.Status) {
+	if !wasAlive || status == enginecmd.StatusDisconnect || l == nil || l.world == nil || strings.TrimSpace(actorID) == "" {
+		return
+	}
+	playerID := model.PlayerID(actorID)
+	p, ok := l.world.Player(playerID)
+	if !ok || p.CreatureID.IsZero() {
+		return
+	}
+	c, ok := l.world.Creature(p.CreatureID)
+	if !ok || c.Stats["hpCurrent"] > 0 {
+		return
+	}
+	_ = l.world.PlayerDeath(playerID, "")
 }
 
 func (l *Loop) legacyHexLineEnabled(actorID string) bool {
@@ -541,11 +610,26 @@ func isNoopCommand(cmd session.Command) bool {
 }
 
 func sendCommand(ctx context.Context, commands chan<- session.Command, cmd session.Command) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	select {
 	case commands <- cmd:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	default:
+		timer := time.NewTimer(100 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case commands <- cmd:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			log.Printf("[LOOP] WARN dropping command to stalled session channel (close=%v)", cmd.Close)
+			return nil
+		}
 	}
 }
 
@@ -582,6 +666,10 @@ func (a *loopShutdownWorld) FlushActivePlayersAndBanks() error {
 	// Delegate to world's FlushActive which is now the single reliable shutdown flush path
 	// (players + banks + full room floor objects incl. runtime non-perm).
 	return a.w.FlushActivePlayersAndBanks()
+}
+
+func (a *loopShutdownWorld) FlushDirtyBoardsAndFamilyNews(since int64) error {
+	return a.w.FlushDirtyBoardsAndFamilyNews(since)
 }
 
 func (a *loopShutdownWorld) DisconnectAll() {
@@ -680,6 +768,13 @@ func (l *Loop) RecalculateTHACO(creatureID model.CreatureID) error {
 	return l.SetCreatureStat(creatureID, "thaco", thaco)
 }
 
+func (l *Loop) UpdateCreatureTags(creatureID model.CreatureID, add, remove []string) (model.Creature, error) {
+	if l.world == nil {
+		return model.Creature{}, fmt.Errorf("world is nil")
+	}
+	return l.world.UpdateCreatureTags(creatureID, add, remove)
+}
+
 func (l *Loop) UpdatePlayerTags(playerID model.PlayerID, add, remove []string) (model.Player, error) {
 	if l.world == nil {
 		return model.Player{}, fmt.Errorf("world is nil")
@@ -727,7 +822,10 @@ func (l *Loop) BroadcastRoom(roomID model.RoomID, excludeSessionID session.ID, t
 }
 
 func (l *Loop) BroadcastAll(text string) error {
-	return l.Broadcast(context.Background(), session.Command{Write: text})
+	ansi, _ := l.values[enginecmd.ContextANSIKey].(bool)
+	bright, _ := l.values[enginecmd.ContextANSIBrightKey].(bool)
+	rendered := textfmt.RenderLegacyColors(text, textfmt.Options{ANSI: ansi, Bright: bright})
+	return l.Broadcast(context.Background(), session.Command{Write: rendered})
 }
 
 func (l *Loop) SetObjectProperty(objectID model.ObjectInstanceID, key string, value string) (model.ObjectInstance, error) {
@@ -758,7 +856,17 @@ func (l *Loop) SavePlayer(playerID model.PlayerID) error {
 	return l.world.SavePlayer(playerID)
 }
 
+func (l *Loop) PlayerDeath(playerID model.PlayerID, attackerID model.CreatureID) error {
+	if l.world == nil {
+		return nil
+	}
+	return l.world.PlayerDeath(playerID, attackerID)
+}
+
 func (l *Loop) GetEffectExpiration(creatureID model.CreatureID, tag string) (int64, bool) {
+	if l.world != nil {
+		return l.world.GetEffectExpiration(creatureID, tag)
+	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	m, ok := l.activeEffects[creatureID]
@@ -770,6 +878,10 @@ func (l *Loop) GetEffectExpiration(creatureID model.CreatureID, tag string) (int
 }
 
 func (l *Loop) SetEffectExpiration(creatureID model.CreatureID, tag string, expires int64) {
+	if l.world != nil {
+		l.world.SetEffectExpiration(creatureID, tag, expires)
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	m, ok := l.activeEffects[creatureID]
@@ -781,6 +893,10 @@ func (l *Loop) SetEffectExpiration(creatureID model.CreatureID, tag string, expi
 }
 
 func (l *Loop) DeleteEffectExpiration(creatureID model.CreatureID, tag string) {
+	if l.world != nil {
+		l.world.DeleteEffectExpiration(creatureID, tag)
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	m, ok := l.activeEffects[creatureID]
@@ -817,7 +933,9 @@ func (l *Loop) DispatchCommand(sessionID session.ID, playerID model.PlayerID, li
 	}
 
 	commandCtx := l.newCommandContext(context.Background(), sessionID, string(playerID))
+	wasAlive := l.hasLivingCreature(string(playerID))
 	status, err := l.dispatcher.DispatchLine(commandCtx, line)
+	l.finalizeUnexpectedPlayerDeath(string(playerID), wasAlive, status)
 	return l.sendCommandResult(context.Background(), sessionID, b.commands, commandCtx, status, err)
 }
 

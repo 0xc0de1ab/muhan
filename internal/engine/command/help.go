@@ -5,10 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/0xc0de1ab/muhan/internal/commandspec"
 	"github.com/0xc0de1ab/muhan/internal/persist/legacykr"
@@ -25,11 +22,6 @@ type helpTopic struct {
 type helpIndex struct {
 	root     string
 	registry commandspec.Registry
-
-	once      sync.Once
-	spells    []helpTopic
-	spellErr  error
-	helpFiles map[string]struct{}
 }
 
 func NewHelpHandler(root string, registry commandspec.Registry) Handler {
@@ -116,82 +108,15 @@ func (i *helpIndex) read(name string) (string, error) {
 }
 
 func (i *helpIndex) resolveSpell(topic string) (helpTopic, bool) {
-	i.once.Do(func() {
-		i.spells, i.spellErr = loadSpellHelpTopics(i.root)
-	})
-	if i.spellErr != nil {
-		return helpTopic{}, false
-	}
-	for _, spell := range i.spells {
-		if spell.Name == topic || strings.HasPrefix(spell.Name, topic) {
-			return spell, true
+	for _, s := range studySpells {
+		if s.name == "" || s.power <= 0 {
+			continue
+		}
+		if s.name == topic || strings.HasPrefix(s.name, topic) {
+			return helpTopic{Name: s.name, Number: s.power - 1}, true
 		}
 	}
 	return helpTopic{}, false
-}
-
-var (
-	cDefineNumberRE = regexp.MustCompile(`(?m)^\s*#\s*define\s+([A-Z][A-Z0-9_]*)\s+(-?[0-9]+)\b`)
-	spellRowRE      = regexp.MustCompile(`\{\s*"([^"]*)"\s*,\s*([A-Z][A-Z0-9_]*|-?[0-9]+)\s*,`)
-)
-
-func loadSpellHelpTopics(root string) ([]helpTopic, error) {
-	symbols, err := loadCNumberDefines(filepath.Join(root, "src", "mtype.h"))
-	if err != nil {
-		return nil, err
-	}
-	source, err := readLegacyTextFile(filepath.Join(root, "src", "global.c"), "spell list source")
-	if err != nil {
-		return nil, err
-	}
-
-	start := strings.Index(source, "} spllist[] = {")
-	if start < 0 {
-		return nil, nil
-	}
-	body := source[start:]
-	end := strings.Index(body, `		  { "@", -1,0,0 }`)
-	if end >= 0 {
-		body = body[:end]
-	}
-
-	var topics []helpTopic
-	for _, match := range spellRowRE.FindAllStringSubmatch(body, -1) {
-		name := strings.TrimSpace(match[1])
-		if name == "" || name == "@" {
-			continue
-		}
-		number, ok := parseSpellNumber(match[2], symbols)
-		if !ok || number < 0 {
-			continue
-		}
-		topics = append(topics, helpTopic{Name: name, Number: number})
-	}
-	return topics, nil
-}
-
-func loadCNumberDefines(path string) (map[string]int, error) {
-	source, err := readLegacyTextFile(path, "C defines")
-	if err != nil {
-		return nil, err
-	}
-	defines := map[string]int{}
-	for _, match := range cDefineNumberRE.FindAllStringSubmatch(source, -1) {
-		value, err := strconv.Atoi(match[2])
-		if err != nil {
-			continue
-		}
-		defines[match[1]] = value
-	}
-	return defines, nil
-}
-
-func parseSpellNumber(value string, symbols map[string]int) (int, bool) {
-	if number, err := strconv.Atoi(value); err == nil {
-		return number, true
-	}
-	number, ok := symbols[value]
-	return number, ok
 }
 
 func readLegacyTextFile(path, field string) (string, error) {

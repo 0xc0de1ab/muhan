@@ -197,7 +197,14 @@ func tickPlayer(world UpdatePlyWorld, playerID model.PlayerID, creatureID model.
 			if newCharges < 0 {
 				newCharges = 0
 			}
-			_, _ = world.SetObjectProperty(obj.ID, "shotsCurrent", strconv.Itoa(newCharges))
+			newChargesStr := strconv.Itoa(newCharges)
+			_, _ = world.SetObjectProperty(obj.ID, "shotsCurrent", newChargesStr)
+			if objectHasPropKey(world, obj, "charges") {
+				_, _ = world.SetObjectProperty(obj.ID, "charges", newChargesStr)
+			}
+			if objectHasPropKey(world, obj, "shotscur") {
+				_, _ = world.SetObjectProperty(obj.ID, "shotscur", newChargesStr)
+			}
 			if newCharges < 1 {
 				objName := objectDisplayName(world, obj)
 				_ = world.WriteToSession(sessionID, "\n당신의 "+objName+krtext.Particle(objName, '1')+" 꺼졌습니다.\n", false)
@@ -302,7 +309,7 @@ func tickPlayer(world UpdatePlyWorld, playerID model.PlayerID, creatureID model.
 			}
 			if creatureHasAnyFlag(c, "PDISEA", "disease") {
 				_ = world.WriteToSession(sessionID, ansiCode(c, 5)+ansiCode(c, 31)+"\n병이 당신의 마음을 잠식합니다."+ansiCode(c, 0), false)
-				_ = world.SetCreatureCooldown(c.ID, "cooldown:attack", t, int64(dice(1, 6, 3)))
+				_ = world.SetCreatureCooldown(c.ID, "attack", t, int64(dice(1, 6, 3)))
 				_ = world.WriteToSession(sessionID, ansiCode(c, 34)+"몸이 피로해 집니다.\n"+ansiCode(c, 37)+ansiCode(c, 0), false)
 
 				damage := mrand(1, 6) - legacyStatBonus(con)
@@ -328,6 +335,11 @@ func tickPlayer(world UpdatePlyWorld, playerID model.PlayerID, creatureID model.
 			if roomHasAnyFlag(room, "RPPOIS", "pois", "poison") {
 				_ = world.WriteToSession(sessionID, ansiCode(c, 5)+ansiCode(c, 32)+"\n독기운이 당신을 중독시킵니다."+ansiCode(c, 37)+ansiCode(c, 0), false)
 				_, _ = world.UpdatePlayerTags(playerID, []string{"PPOISN"}, nil)
+				if tagUpdater, ok := world.(interface {
+					UpdateCreatureTags(model.CreatureID, []string, []string) (model.Creature, error)
+				}); ok {
+					_, _ = tagUpdater.UpdateCreatureTags(c.ID, []string{"PPOISN"}, nil)
+				}
 			}
 
 			if roomHasAnyFlag(room, "RPBEFU", "befu", "befuddle") {
@@ -336,7 +348,7 @@ func tickPlayer(world UpdatePlyWorld, playerID model.PlayerID, creatureID model.
 				if befInterval < 6 {
 					befInterval = 6
 				}
-				_ = world.SetCreatureCooldown(c.ID, "cooldown:attack", t, int64(befInterval))
+				_ = world.SetCreatureCooldown(c.ID, "attack", t, int64(befInterval))
 			}
 
 			c, _ = world.Creature(creatureID)
@@ -358,7 +370,7 @@ func tickPlayer(world UpdatePlyWorld, playerID model.PlayerID, creatureID model.
 
 			if creatureHasAnyFlag(c, "PDISEA", "disease") {
 				_ = world.WriteToSession(sessionID, ansiCode(c, 5)+ansiCode(c, 31)+"\n병이 당신의 마음을 잠식합니다."+ansiCode(c, 0), false)
-				_ = world.SetCreatureCooldown(c.ID, "cooldown:attack", t, int64(dice(1, 6, 3)))
+				_ = world.SetCreatureCooldown(c.ID, "attack", t, int64(dice(1, 6, 3)))
 				_ = world.WriteToSession(sessionID, ansiCode(c, 34)+"\n당신은 신경질적으로 됩니다."+ansiCode(c, 0), false)
 
 				damage := mrand(1, 6) - legacyStatBonus(con)
@@ -505,30 +517,43 @@ func tickPlayer(world UpdatePlyWorld, playerID model.PlayerID, creatureID model.
 }
 
 func handlePlayerDeath(world UpdatePlyWorld, playerID model.PlayerID, c model.Creature, room model.Room) error {
-	hpMax := creatureStat(c, "hpMax")
-	mpMax := creatureStat(c, "mpMax")
-	mpCur := creatureStat(c, "mpCurrent")
+	if dw, ok := world.(interface {
+		PlayerDeath(model.PlayerID, model.CreatureID) error
+	}); ok {
+		if err := dw.PlayerDeath(playerID, ""); err != nil {
+			return err
+		}
+	} else {
+		hpMax := creatureStat(c, "hpMax")
+		mpMax := creatureStat(c, "mpMax")
+		mpCur := creatureStat(c, "mpCurrent")
 
-	if err := world.SetCreatureStat(c.ID, "hpCurrent", hpMax); err != nil {
-		return err
-	}
-	newMp := mpCur
-	if mpMax/10 > newMp {
-		newMp = mpMax / 10
-	}
-	if err := world.SetCreatureStat(c.ID, "mpCurrent", newMp); err != nil {
-		return err
-	}
+		if err := world.SetCreatureStat(c.ID, "hpCurrent", hpMax); err != nil {
+			return err
+		}
+		newMp := mpCur
+		if mpMax/10 > newMp {
+			newMp = mpMax / 10
+		}
+		if err := world.SetCreatureStat(c.ID, "mpCurrent", newMp); err != nil {
+			return err
+		}
 
-	if _, err := world.UpdatePlayerTags(playerID, nil, []string{"PPOISN", "poison", "PDISEA", "disease"}); err != nil {
-		return err
-	}
+		if _, err := world.UpdatePlayerTags(playerID, nil, []string{"PPOISN", "poison", "PDISEA", "disease"}); err != nil {
+			return err
+		}
+		if tagUpdater, ok := world.(interface {
+			UpdateCreatureTags(model.CreatureID, []string, []string) (model.Creature, error)
+		}); ok {
+			_, _ = tagUpdater.UpdateCreatureTags(c.ID, nil, []string{"PPOISN", "poison", "PDISEA", "disease"})
+		}
 
-	if err := world.MovePlayerToRoom(playerID, model.RoomID("room:1008")); err != nil {
-		return err
-	}
+		if err := world.MovePlayerToRoom(playerID, model.RoomID("room:1008")); err != nil {
+			return err
+		}
 
-	_ = world.SavePlayer(playerID)
+		_ = world.SavePlayer(playerID)
+	}
 
 	sessionID := playerSessionID(world, playerID)
 	if sessionID != "" {
@@ -537,7 +562,7 @@ func handlePlayerDeath(world UpdatePlyWorld, playerID model.PlayerID, c model.Cr
 
 	if !roomHasAnyFlag(room, "RSUVIV", "survival") {
 		playerName := creatureName(c)
-		_ = world.BroadcastAll(fmt.Sprintf("\n### 애석하게도 %s님이 죽었습니다.", playerName))
+		_ = world.BroadcastAll(fmt.Sprintf("\n{빨### 애석하게도 %s님이 죽었습니다.}", playerName))
 	}
 
 	// Package E: tight integration - boss death ends active family war (C parity with check_war_one + AT_WAR reset in creature.c:die)
@@ -878,9 +903,13 @@ func permanentCreatureDeathDescriptionFromLegacyRoot(world PermanentCreatureDeat
 	if root == "" {
 		return "", false, nil
 	}
+	ddescBase := filepath.Join(root, "objmon", "ddesc")
 	candidates := legacyDeathDescriptionFilenameCandidates(dead)
 	for _, filename := range candidates {
-		path := filepath.Join(root, "objmon", "ddesc", filename)
+		path, ok := confinedFilePath(ddescBase, filename)
+		if !ok {
+			continue
+		}
 		data, err := os.ReadFile(path)
 		if err == nil {
 			text, err := legacykr.ValidUTF8OrDecodeContext(legacykr.Context{Path: path, Field: "ddesc"}, data)
@@ -1591,7 +1620,7 @@ func updateStatusExpirations(world UpdatePlyWorld, playerID model.PlayerID, crea
 	if err := checkExpiry("PHASTE", hasteDur, func() error {
 		_ = world.WriteToSession(sessionID, ansiCode(c, 32)+"\n당신의 몸이 느려졌습니다."+ansiCode(c, 37)+ansiCode(c, 0), false)
 		dex := creatureStat(c, "dexterity")
-		_ = world.SetCreatureStat(c.ID, "dexterity", dex-15)
+		_ = world.SetCreatureStat(c.ID, "dexterity", max(1, dex-15))
 		return world.RecalculateAC(c.ID)
 	}); err != nil {
 		return err
@@ -1602,7 +1631,7 @@ func updateStatusExpirations(world UpdatePlyWorld, playerID model.PlayerID, crea
 	if err := checkExpiry("PPOWER", powerDur, func() error {
 		_ = world.WriteToSession(sessionID, ansiCode(c, 32)+"\n당신의 힘이 약해졌습니다."+ansiCode(c, 37)+ansiCode(c, 0), false)
 		str := creatureStat(c, "strength")
-		_ = world.SetCreatureStat(c.ID, "strength", str-3)
+		_ = world.SetCreatureStat(c.ID, "strength", max(1, str-3))
 		return world.RecalculateAC(c.ID)
 	}); err != nil {
 		return err
@@ -1611,17 +1640,25 @@ func updateStatusExpirations(world UpdatePlyWorld, playerID model.PlayerID, crea
 	// PUPDMG
 	if err := checkExpiry("PUPDMG", 120, func() error {
 		_ = world.WriteToSession(sessionID, ansiCode(c, 32)+"\n당신의 기가 빠져나갑니다."+ansiCode(c, 37)+ansiCode(c, 0), false)
-		pdice := creatureStat(c, "pdice")
+		pdice := creatureStat(c, "pDice")
 		hpmax := creatureStat(c, "hpMax")
 		mpmax := creatureStat(c, "mpMax")
-		if class < model.ClassInvincible {
-			_ = world.SetCreatureStat(c.ID, "pdice", pdice-2)
-			_ = world.SetCreatureStat(c.ID, "hpMax", hpmax-50)
-			_ = world.SetCreatureStat(c.ID, "mpMax", mpmax-20)
-		} else {
-			_ = world.SetCreatureStat(c.ID, "pdice", pdice-3)
-			_ = world.SetCreatureStat(c.ID, "hpMax", hpmax-100)
-			_ = world.SetCreatureStat(c.ID, "mpMax", mpmax-100)
+		newHPMax := max(1, hpmax-50)
+		newMPMax := max(0, mpmax-20)
+		newPDice := max(0, pdice-2)
+		if class >= model.ClassInvincible {
+			newHPMax = max(1, hpmax-100)
+			newMPMax = max(0, mpmax-100)
+			newPDice = max(0, pdice-3)
+		}
+		_ = world.SetCreatureStat(c.ID, "pDice", newPDice)
+		_ = world.SetCreatureStat(c.ID, "hpMax", newHPMax)
+		_ = world.SetCreatureStat(c.ID, "mpMax", newMPMax)
+		if creatureStat(c, "hpCurrent") > newHPMax {
+			_ = world.SetCreatureStat(c.ID, "hpCurrent", newHPMax)
+		}
+		if creatureStat(c, "mpCurrent") > newMPMax {
+			_ = world.SetCreatureStat(c.ID, "mpCurrent", newMPMax)
 		}
 		return world.RecalculateAC(c.ID)
 	}); err != nil {
@@ -1643,7 +1680,7 @@ func updateStatusExpirations(world UpdatePlyWorld, playerID model.PlayerID, crea
 	if err := checkExpiry("PMEDIT", meditDur, func() error {
 		_ = world.WriteToSession(sessionID, ansiCode(c, 32)+"\n참선의 영향력이 떨어졌습니다."+ansiCode(c, 37)+ansiCode(c, 0), false)
 		intel := creatureStat(c, "intelligence")
-		_ = world.SetCreatureStat(c.ID, "intelligence", intel-3)
+		_ = world.SetCreatureStat(c.ID, "intelligence", max(1, intel-3))
 		return world.RecalculateAC(c.ID)
 	}); err != nil {
 		return err
@@ -1653,7 +1690,7 @@ func updateStatusExpirations(world UpdatePlyWorld, playerID model.PlayerID, crea
 	if err := checkExpiry("PPRAYD", 500, func() error {
 		_ = world.WriteToSession(sessionID, ansiCode(c, 33)+"\n당신의 믿음이 약해졌습니다."+ansiCode(c, 37)+ansiCode(c, 0), false)
 		piety := creatureStat(c, "piety")
-		_ = world.SetCreatureStat(c.ID, "piety", piety-5)
+		_ = world.SetCreatureStat(c.ID, "piety", max(1, piety-5))
 		return nil
 	}); err != nil {
 		return err
@@ -2197,6 +2234,21 @@ func objectIntProperty(world UpdatePlyWorld, object model.ObjectInstance, key st
 	return 0, false
 }
 
+func objectHasPropKey(world UpdatePlyWorld, object model.ObjectInstance, key string) bool {
+	if _, ok := object.Properties[key]; ok {
+		return true
+	}
+	if object.PrototypeID.IsZero() {
+		return false
+	}
+	proto, ok := world.ObjectPrototype(object.PrototypeID)
+	if !ok {
+		return false
+	}
+	_, exists := proto.Properties[key]
+	return exists
+}
+
 func objectFirstIntProperty(world UpdatePlyWorld, object model.ObjectInstance, keys ...string) (int, bool) {
 	for _, key := range keys {
 		if value, ok := parseObjectInt(object.Properties[key]); ok {
@@ -2407,18 +2459,7 @@ func mprofic(c model.Creature, index int) int {
 		profArray = [12]int64{0, 1024, 40000, 80000, 120000, 160000, 205000, 222000, 380000, 965410, 5495000, 500000000}
 	}
 
-	var i int
-	var prof int
-	for i = 0; i < 11; i++ {
-		if int64(n) < profArray[i+1] {
-			prof = 10 * i
-			break
-		}
-	}
-	if profArray[i+1] > profArray[i] {
-		prof += int((int64(n) - profArray[i]) * 10 / (profArray[i+1] - profArray[i]))
-	}
-	return prof
+	return legacyProficiencyPercent(n, profArray)
 }
 
 func profic(c model.Creature, index int) int {
@@ -2438,9 +2479,19 @@ func profic(c model.Creature, index int) int {
 		profArray = [12]int64{0, 5376, 7168, 10080, 13370, 112000, 218498, 1169000, 1879416, 4865000, 6543656, 500000000}
 	}
 
+	return legacyProficiencyPercent(n, profArray)
+}
+
+func legacyProficiencyPercent(n int, profArray [12]int64) int {
+	if n <= 0 {
+		return 0
+	}
+	if int64(n) >= profArray[10] {
+		return 100
+	}
 	var i int
 	var prof int
-	for i = 0; i < 11; i++ {
+	for i = 0; i < 10; i++ {
 		if int64(n) < profArray[i+1] {
 			prof = 10 * i
 			break
@@ -2448,6 +2499,12 @@ func profic(c model.Creature, index int) int {
 	}
 	if profArray[i+1] > profArray[i] {
 		prof += int((int64(n) - profArray[i]) * 10 / (profArray[i+1] - profArray[i]))
+	}
+	if prof < 0 {
+		return 0
+	}
+	if prof > 100 {
+		return 100
 	}
 	return prof
 }

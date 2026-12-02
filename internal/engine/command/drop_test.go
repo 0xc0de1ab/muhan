@@ -1870,3 +1870,31 @@ func containsDropObjectID(ids []model.ObjectInstanceID, id model.ObjectInstanceI
 	}
 	return false
 }
+
+func TestDropHandlerPutWithoutContainerDoesNotDropItem(t *testing.T) {
+	world := newFakeDropWorld()
+	dispatcher := Dispatcher{
+		Registry: mustRegistry(t, []commandspec.CommandSpec{
+			{Name: "넣어", Number: 7, Handler: "drop"},
+		}),
+		Handlers: map[string]Handler{
+			"drop": NewDropHandler(world),
+		},
+	}
+
+	ctx := &Context{ActorID: "player:alice"}
+	status, err := dispatcher.DispatchLine(ctx, "사과 넣어")
+	if err != nil {
+		t.Fatalf("DispatchLine() error = %v", err)
+	}
+	if status != StatusDefault {
+		t.Fatalf("status = %d, want StatusDefault", status)
+	}
+	want := "어디에 넣으시려구요? (사용/복용은 '사용' 또는 '먹어', 버리기는 '버려'를 입력하세요.)\n"
+	if ctx.OutputString() != want {
+		t.Fatalf("output = %q, want %q", ctx.OutputString(), want)
+	}
+	if !containsDropObjectID(world.creatures["creature:alice"].Inventory.ObjectIDs, "object:apple") {
+		t.Fatalf("apple should remain in inventory, got %+v", world.creatures["creature:alice"].Inventory.ObjectIDs)
+	}
+}

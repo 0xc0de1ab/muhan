@@ -82,7 +82,8 @@ func TestMapObjectTreeNestedTwoLevels(t *testing.T) {
 	}
 	if root.Properties["name"] != "root" || root.Properties["description"] != "root desc" ||
 		root.Properties["key[0]"] != "open" || root.Properties["key[1]"] != "take" ||
-		root.Properties["useOutput"] != "root use" || root.Properties["weight"] != "17" {
+		root.Properties["useOutput"] != "root use" || root.Properties["weight"] != "17" ||
+		root.Properties["type"] != "0" {
 		t.Fatalf("properties = %+v", root.Properties)
 	}
 	if !hasTag(root.Metadata.Tags, "weightless") {

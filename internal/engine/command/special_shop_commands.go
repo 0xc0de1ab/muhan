@@ -487,7 +487,7 @@ func burnProtectedEventObject(world StatusWorld, creature model.Creature, object
 
 func isLegacyPlazaRoom(roomID model.RoomID) bool {
 	switch strings.TrimSpace(string(roomID)) {
-	case "room:01001", "r01001", "1001":
+	case "room:01001", "room:1001", "r01001", "1001":
 		return true
 	default:
 		return false

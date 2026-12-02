@@ -1,6 +1,9 @@
 package protocol
 
-import "testing"
+import (
+	"testing"
+	"unicode/utf8"
+)
 
 func TestOutputBufferExpandsNewline(t *testing.T) {
 	b := NewOutputBuffer()
@@ -40,5 +43,24 @@ func TestOutputBufferPartialDrain(t *testing.T) {
 	}
 	if got := string(b.DrainAll()); got != "cdef" {
 		t.Fatalf("DrainAll() = %q, want cdef", got)
+	}
+}
+
+func TestOutputBufferPreservesUTF8BoundariesWhenTrimming(t *testing.T) {
+	b := NewOutputBuffer(WithOutputLimit(5))
+	b.AppendString("가나다")
+	got := string(b.DrainAll())
+	if !utf8.ValidString(got) {
+		t.Fatalf("DrainAll() returned invalid UTF-8: %x", []byte(got))
+	}
+	if got != "다" {
+		t.Fatalf("DrainAll() = %q, want %q", got, "다")
+	}
+
+	b.AppendString("a")
+	b.AppendString("나다")
+	got = string(b.DrainAll())
+	if !utf8.ValidString(got) || got != "다" {
+		t.Fatalf("DrainAll() incremental = %q, want valid UTF-8 %q", got, "다")
 	}
 }

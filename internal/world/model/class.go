@@ -43,17 +43,27 @@ func weaponProficiencyThresholds(class int) [12]int64 {
 // raw proficiency through this before use — the raw value ranges up to
 // 500,000,000 and is meaningless when consumed directly.
 func WeaponProficiencyPercent(class, rawValue int) int {
+	if rawValue <= 0 {
+		return 0
+	}
 	table := weaponProficiencyThresholds(class)
-	rank := 100
-	i := 10
-	for i = 0; i < 11; i++ {
+	if int64(rawValue) >= table[10] {
+		return 100
+	}
+	for i := 0; i < 10; i++ {
 		if int64(rawValue) < table[i+1] {
-			rank = 10 * i
-			break
+			rank := 10 * i
+			if table[i+1] > table[i] {
+				rank += int((int64(rawValue) - table[i]) * 10 / (table[i+1] - table[i]))
+			}
+			if rank < 0 {
+				return 0
+			}
+			if rank > 100 {
+				return 100
+			}
+			return rank
 		}
 	}
-	if table[i+1] > table[i] {
-		rank += int((int64(rawValue) - table[i]) * 10 / (table[i+1] - table[i]))
-	}
-	return rank
+	return 100
 }

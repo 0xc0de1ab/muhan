@@ -74,17 +74,21 @@ func (s serverSuicideSink) RequestSuicide(ctx *enginecmd.Context, playerID model
 	}
 	playerName := serverSuicidePlayerName(playerID, player)
 	if err := s.removeFamilyMember(playerName, creature); err != nil {
+		_ = s.world.RollbackPlayerSuicide(playerID)
 		return err
 	}
 	if s.aliasStore != nil {
 		if err := s.aliasStore.DeleteAliases(playerID); err != nil {
+			_ = s.world.RollbackPlayerSuicide(playerID)
 			return err
 		}
 	}
 	if err := s.removePlayerFiles(playerID, player); err != nil {
+		_ = s.world.RollbackPlayerSuicide(playerID)
 		return err
 	}
 	if err := s.removeBankFiles(playerID, player); err != nil {
+		_ = s.world.RollbackPlayerSuicide(playerID)
 		return err
 	}
 	s.broadcast(ctx, playerName)
@@ -131,10 +135,12 @@ func (s serverSuicideSink) removePlayerFiles(playerID model.PlayerID, player mod
 		}
 	}
 	for _, name := range serverSuicidePlayerNames(playerID, player) {
-		paths = append(paths,
-			filepath.Join(root, "player", krtext.FirstHangulBucket(name), name),
-			filepath.Join(root, "player", "json", name+".json"),
-		)
+		if p, ok := serverSafeChildPath(filepath.Join(root, "player", krtext.FirstHangulBucket(name)), name); ok {
+			paths = append(paths, p)
+		}
+		if p, ok := serverSafeChildPath(filepath.Join(root, "player", "json"), name+".json"); ok {
+			paths = append(paths, p)
+		}
 	}
 	return serverRemoveFiles(paths)
 }
@@ -154,10 +160,12 @@ func (s serverSuicideSink) removeBankFiles(playerID model.PlayerID, player model
 	}
 	paths := make([]string, 0, len(names)*2)
 	for _, name := range serverUniqueStrings(names) {
-		paths = append(paths,
-			filepath.Join(root, "player", "bank", name),
-			filepath.Join(root, "player", "bank", "json", name+".json"),
-		)
+		if p, ok := serverSafeChildPath(filepath.Join(root, "player", "bank"), name); ok {
+			paths = append(paths, p)
+		}
+		if p, ok := serverSafeChildPath(filepath.Join(root, "player", "bank", "json"), name+".json"); ok {
+			paths = append(paths, p)
+		}
 	}
 	return serverRemoveFiles(paths)
 }

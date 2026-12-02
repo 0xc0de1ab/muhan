@@ -154,6 +154,8 @@ func NewKickHandlerWithDeathFinalizer(world KickWorld, finalizer AttackDeathFina
 				} else if _, err := world.FinalizeMonsterDeath(victim.creature.ID); err != nil {
 					return StatusDefault, err
 				}
+			} else if err := finalizePlayerDeathWithOptionalHook(world, victim.creature, actor.ID); err != nil {
+				return StatusDefault, err
 			}
 			ctx.WriteString("당신은 " + victimName + krtext.Particle(victimName, '3') + " 죽였습니다.\n")
 			_ = broadcastRom2(ctx, world, room.ID, viewer.PlayerID, victim.creature.PlayerID, "\n"+actorName+krtext.Particle(actorName, '1')+" "+victimName+krtext.Particle(victimName, '3')+" 죽였습니다.")

@@ -292,7 +292,12 @@ func clearEquipActorHidden(world EquipWorld, player model.Player, creature model
 
 func wearAll(ctx *Context, world EquipWorld, creature model.Creature) (Status, error) {
 	found := false
-	for _, objectID := range creature.Inventory.ObjectIDs {
+	objectIDs := append([]model.ObjectInstanceID(nil), creature.Inventory.ObjectIDs...)
+	for _, objectID := range objectIDs {
+		currentCreature, currentOK := world.Creature(creature.ID)
+		if currentOK {
+			creature = currentCreature
+		}
 		object, ok := world.Object(objectID)
 		if !ok || !objectLocatedInCreatureInventory(object, creature.ID) {
 			continue

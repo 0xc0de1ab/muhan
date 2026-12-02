@@ -114,6 +114,15 @@ func TestParseCommandFirstSupportsHashDelimiter(t *testing.T) {
 	})
 }
 
+func TestParseCommandFirstResyncsAfterNumericOrdinal(t *testing.T) {
+	got := ParseCommandFirst("때려 고블린 2 오크 -3")
+	assertSlots(t, got, []slot{
+		{str: "때려", val: 1},
+		{str: "고블린", val: 2},
+		{str: "오크", val: -3},
+	})
+}
+
 type slot struct {
 	str string
 	val int64

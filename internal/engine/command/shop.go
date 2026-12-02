@@ -2,6 +2,7 @@ package command
 
 import (
 	"fmt"
+	"math"
 	"math/rand"
 	"strconv"
 	"strings"
@@ -95,6 +96,10 @@ func NewShopBuyHandler(world ShopBuyWorld) Handler {
 		}
 
 		price := shopObjectValue(world, object)
+		if price < 0 {
+			ctx.WriteString("살 수 없는 물건입니다.")
+			return StatusDefault, nil
+		}
 		if creature.Stats["gold"] < price {
 			ctx.WriteString("돈도 없으면서... 외상사절!")
 			return StatusDefault, nil
@@ -162,8 +167,15 @@ func shopStripPurchasedPermanence(world ShopBuyWorld, objectID model.ObjectInsta
 }
 
 func shopBuyCapacityExceeded(world ShopWorld, creature model.Creature, object model.ObjectInstance) bool {
-	return shopBuyHeldCount(creature) > 200 ||
-		getTakeCreatureCarriedWeight(world, creature)+getTakeObjectTotalWeight(world, object) > getTakeCreatureMaxWeight(creature)
+	if shopBuyHeldCount(creature) >= 200 {
+		return true
+	}
+	carried := getTakeCreatureCarriedWeight(world, creature)
+	objWeight := getTakeObjectTotalWeight(world, object)
+	if objWeight > math.MaxInt-carried {
+		return true
+	}
+	return carried+objWeight > getTakeCreatureMaxWeight(creature)
 }
 
 func shopBuyHeldCount(creature model.Creature) int {
@@ -172,9 +184,6 @@ func shopBuyHeldCount(creature model.Creature) int {
 		if !objectID.IsZero() {
 			inventoryCount++
 		}
-	}
-	if inventoryCount > 200 {
-		inventoryCount = 200
 	}
 	equipmentCount := 0
 	for _, objectID := range creature.Equipment {
@@ -573,17 +582,17 @@ const (
 func shopSellRejectMessage(world InventoryWorld, object model.ObjectInstance) string {
 	legacyType := objectLegacyType(world, object)
 	if shopPawnValue(world, object) < 20 || shopSellPoorQuality(world, object, legacyType) {
-		return "전당포주인이 \"그런 쓰레기는 안사요!\"라고 말합니다."
+		return "전당포주인이 \"그런 쓰레기는 안사요!\"라고 말합니다.\n"
 	}
 	if objectHasAnyTag(world, object, "event", "oevent") || objectHasAnyPropertyFlag(world, object, "event", "oevent", "OEVENT") {
-		return "전당포주인이 \"그런건 안사요!\"라고 말합니다."
+		return "전당포주인이 \"그런건 안사요!\"라고 말합니다.\n"
 	}
 	if len(object.Contents.ObjectIDs) != 0 {
-		return "전당포주인이 \"그 안에 뭔가가 들어있군요.\"라고 말합니다."
+		return "전당포주인이 \"그 안에 뭔가가 들어있군요.\"라고 말합니다.\n"
 	}
 	if legacyType == legacySellTypePotion || legacyType == legacySellTypeScroll ||
 		objectKindIs(world, object, model.ObjectKindPotion) || objectKindIs(world, object, model.ObjectKindScroll) {
-		return "전당포주인이 \"두루마기나 독약같은것은 안사요!\"라고 말합니다."
+		return "전당포주인이 \"두루마기나 독약같은것은 안사요!\"라고 말합니다.\n"
 	}
 	return ""
 }

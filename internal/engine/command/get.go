@@ -3,6 +3,7 @@ package command
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/rand"
 	"os"
 	"slices"
@@ -140,6 +141,7 @@ func NewGetHandler(world GetWorld) Handler {
 				_ = roomBroadcast(ctx, room.ID, renderGetRoomConfirmation(commandActorDisplayName(player, creature), name))
 			}
 			ctx.WriteString(RenderGetMoneyBalance(result.NewGold))
+			persistGetFloorAndPlayer(world, room.ID, creature.PlayerID)
 			return StatusDefault, nil
 		}
 
@@ -152,19 +154,7 @@ func NewGetHandler(world GetWorld) Handler {
 			getCompleteQuestPickup(ctx, world, creature, player, object, false)
 		}
 
-		// B/C: Queue async save after successful get (mutation already marked dirty in Pickup/Drop paths)
-		if creature.PlayerID != "" {
-			if w, ok := world.(interface {
-				MarkPlayerDirty(model.PlayerID)
-				QueueSave(model.PlayerID, model.BankID)
-			}); ok {
-				w.MarkPlayerDirty(creature.PlayerID)
-				w.QueueSave(creature.PlayerID, "")
-			} else {
-				// fallback direct for test mocks without Queue
-				_ = world.SavePlayer(creature.PlayerID)
-			}
-		}
+		persistGetFloorAndPlayer(world, room.ID, creature.PlayerID)
 		return StatusDefault, nil
 	}
 }
@@ -214,7 +204,7 @@ func getAllRoomObjects(ctx *Context, world GetWorld, player model.Player, creatu
 			continue
 		}
 		objectWeight := getTakeObjectTotalWeight(world, object)
-		if heldCount > 150 || carriedWeight+objectWeight > maxWeight {
+		if heldCount > 150 || objectWeight > math.MaxInt-carriedWeight || carriedWeight+objectWeight > maxWeight {
 			heavy = true
 			continue
 		}
@@ -261,6 +251,7 @@ func getAllRoomObjects(ctx *Context, world GetWorld, player model.Player, creatu
 	if moneyGold > 0 {
 		ctx.WriteString(RenderGetMoneyBalance(moneyGold))
 	}
+	persistGetFloorAndPlayer(world, room.ID, creature.PlayerID)
 	return StatusDefault, nil
 }
 
@@ -310,7 +301,7 @@ func getAllObjectsFromContainer(
 			continue
 		}
 		objectWeight := getTakeObjectTotalWeight(world, object)
-		if heldCount > 150 || carriedWeight+objectWeight > maxWeight {
+		if heldCount > 150 || objectWeight > math.MaxInt-carriedWeight || carriedWeight+objectWeight > maxWeight {
 			heavy = true
 			continue
 		}
@@ -338,6 +329,7 @@ func getAllObjectsFromContainer(
 			return StatusDefault, nil
 		}
 		if moneyPicked {
+			persistGetFloorAndPlayer(world, room.ID, creature.PlayerID)
 			return StatusDefault, nil
 		}
 		ctx.WriteString("그 안에는 아무것도 없습니다.")
@@ -349,6 +341,7 @@ func getAllObjectsFromContainer(
 	rendered := renderDropObjectGroups(groups)
 	ctx.WriteString(RenderGetFromContainerConfirmation(containerName, rendered))
 	_ = roomBroadcast(ctx, room.ID, renderGetFromContainerRoomConfirmation(commandActorDisplayName(player, creature), containerName, rendered))
+	persistGetFloorAndPlayer(world, room.ID, creature.PlayerID)
 	return StatusDefault, nil
 }
 
@@ -1146,7 +1139,12 @@ func getTakeCapacityExceeded(world InventoryWorld, creature model.Creature, obje
 	if !includeWeight {
 		return false
 	}
-	return getTakeCreatureCarriedWeight(world, creature)+getTakeObjectTotalWeight(world, object) > getTakeCreatureMaxWeight(creature)
+	carried := getTakeCreatureCarriedWeight(world, creature)
+	objWeight := getTakeObjectTotalWeight(world, object)
+	if objWeight > math.MaxInt-carried {
+		return true
+	}
+	return carried+objWeight > getTakeCreatureMaxWeight(creature)
 }
 
 func getInventoryFullMessage() string {
@@ -1168,9 +1166,6 @@ func getTakeCreatureHeldCount(world InventoryWorld, creature model.Creature) int
 			inventoryCount += getTakeObjectContainerCount(world, object)
 		}
 	}
-	if inventoryCount > 200 {
-		inventoryCount = 200
-	}
 	equipmentCount := 0
 	for _, objectID := range creature.Equipment {
 		if !objectID.IsZero() {
@@ -1178,6 +1173,34 @@ func getTakeCreatureHeldCount(world InventoryWorld, creature model.Creature) int
 		}
 	}
 	return inventoryCount + equipmentCount
+}
+
+func persistGetFloorAndPlayer(world GetWorld, roomID model.RoomID, playerID model.PlayerID) {
+	if world == nil {
+		return
+	}
+	if rootProvider, ok := world.(interface{ DBRoot() string }); ok && rootProvider.DBRoot() != "" {
+		// Save floor room FIRST so a crash before player save cannot duplicate picked-up items.
+		if roomSaver, ok := world.(interface{ SaveRoomObjects(model.RoomID) error }); ok && !roomID.IsZero() {
+			_ = roomSaver.SaveRoomObjects(roomID)
+		}
+		if !playerID.IsZero() {
+			_ = world.SavePlayer(playerID)
+		}
+		return
+	}
+	if playerID.IsZero() {
+		return
+	}
+	if w, ok := world.(interface {
+		MarkPlayerDirty(model.PlayerID)
+		QueueSave(model.PlayerID, model.BankID)
+	}); ok {
+		w.MarkPlayerDirty(playerID)
+		w.QueueSave(playerID, "")
+		return
+	}
+	_ = world.SavePlayer(playerID)
 }
 
 func getTakeObjectContainerCount(world InventoryWorld, object model.ObjectInstance) int {

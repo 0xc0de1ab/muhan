@@ -407,8 +407,8 @@ func TestReadScrollHandlerMissingSpecialMapScrollFileReturnsDoPromptLikeViewFile
 	if err != nil {
 		t.Fatalf("handler() error = %v", err)
 	}
-	if status != StatusDoPrompt || ctx.OutputString() != "화일을 읽을 수 없습니다.\n" {
-		t.Fatalf("status/output = %d/%q, want C view_file missing-file surface", status, ctx.OutputString())
+	if status != StatusDefault || ctx.OutputString() != "화일을 읽을 수 없습니다.\n" {
+		t.Fatalf("status/output = %d/%q, want StatusDefault missing-file message", status, ctx.OutputString())
 	}
 	if _, ok := runtime.Object("object:map"); !ok {
 		t.Fatal("special map scroll was consumed")
@@ -489,7 +489,7 @@ func TestReadScrollHandlerDoesNotReadSpecialMapScrollHelpFallbackLikeLegacy(t *t
 		t.Fatalf("handler() error = %v", err)
 	}
 	want := "화일을 읽을 수 없습니다.\n"
-	if status != StatusDoPrompt || ctx.OutputString() != want {
+	if status != StatusDefault || ctx.OutputString() != want {
 		t.Fatalf("status/output = %d/%q, want %q", status, ctx.OutputString(), want)
 	}
 }
@@ -557,7 +557,7 @@ func TestReadScrollHandlerOnlyNormalizesAsciiSpaceInSpecialMapNameLikeC(t *testi
 		t.Fatalf("handler() error = %v", err)
 	}
 	want := "화일을 읽을 수 없습니다.\n"
-	if status != StatusDoPrompt || ctx.OutputString() != want {
+	if status != StatusDefault || ctx.OutputString() != want {
 		t.Fatalf("status/output = %d/%q, want %q", status, ctx.OutputString(), want)
 	}
 }

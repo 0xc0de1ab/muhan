@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/0xc0de1ab/muhan/internal/krtext"
-	"github.com/0xc0de1ab/muhan/internal/persist/legacykr"
 	"github.com/0xc0de1ab/muhan/internal/world/model"
 )
 
@@ -123,7 +122,7 @@ func magicEffectMagicTrack(
 		if targetName == "" {
 			targetName = strings.TrimPrefix(string(targetPlayer.ID), "player:")
 		}
-		spouseName, err := readSpouseNameForPlayer(player.ID)
+		spouseName, err := readSpouseName(findLegacyDataRoot(world), player.ID)
 		if err != nil || !strings.EqualFold(spouseName, targetName) {
 			ctx.WriteString("\n그 사람이 어디에 있는지 추적할 수 없습니다.\n")
 			return false, nil
@@ -389,9 +388,14 @@ func isPlayerMarried(player model.Player, creature model.Creature) bool {
 	return creatureHasAnyFlag(creature, "PMARRI", "married", "marriage", "marriageFlag")
 }
 
-func findLegacyDataRoot() string {
+func findLegacyDataRoot(world any) string {
 	if LegacyDataRootOverride != "" {
 		return LegacyDataRootOverride
+	}
+	if provider, ok := world.(interface{ DBRoot() string }); ok {
+		if root := strings.TrimSpace(provider.DBRoot()); root != "" {
+			return root
+		}
 	}
 	dir, err := os.Getwd()
 	if err != nil {
@@ -408,35 +412,7 @@ func findLegacyDataRoot() string {
 		}
 		dir = parent
 	}
-	return "/workspace/muhan"
-}
-
-func readSpouseNameForPlayer(playerID model.PlayerID) (string, error) {
-	root := findLegacyDataRoot()
-	cleanName := strings.TrimPrefix(string(playerID), "player:")
-
-	encodedActorBytes, err := legacykr.EncodeEUCKR(cleanName)
-	if err != nil {
-		return "", err
-	}
-	encodedActorName := string(encodedActorBytes)
-
-	path := filepath.Join(root, "player", "marriage", encodedActorName)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		lowerName := strings.ToLower(cleanName)
-		lowerEncodedBytes, err := legacykr.EncodeEUCKR(lowerName)
-		if err != nil {
-			return "", err
-		}
-		lowerEncodedName := string(lowerEncodedBytes)
-		lowerPath := filepath.Join(root, "player", "marriage", lowerEncodedName)
-		data, err = os.ReadFile(lowerPath)
-		if err != nil {
-			return "", err
-		}
-	}
-	return strings.TrimSpace(string(data)), nil
+	return "."
 }
 
 func decrementDailyTrackLimit(world StatusWorld, caster model.Creature) (bool, error) {

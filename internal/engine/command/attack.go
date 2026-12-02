@@ -115,6 +115,11 @@ func NewAttackHandlerWithDeathFinalizer(world AttackWorld, finalizer AttackDeath
 				}
 				count := attackMultiAttackCount(attacker)
 				for i := 0; i < count; i++ {
+					if i > 0 {
+						if updated, ok := world.Creature(attacker.ID); ok {
+							attacker = updated
+						}
+					}
 					dead, stopped, err := attackOnePlayerRound(ctx, world, attacker, victim, name)
 					if err != nil || stopped {
 						return StatusDefault, err
@@ -166,6 +171,11 @@ func NewAttackHandlerWithDeathFinalizer(world AttackWorld, finalizer AttackDeath
 
 		count := attackMultiAttackCount(attacker)
 		for i := 0; i < count; i++ {
+			if i > 0 {
+				if updated, ok := world.Creature(attacker.ID); ok {
+					attacker = updated
+				}
+			}
 			dead, stopped, err := attackOneCreatureRound(ctx, world, finalizer, attacker, victim, name)
 			if err != nil || stopped {
 				return StatusDefault, err
@@ -672,6 +682,9 @@ func attackOnePlayerRound(
 	dead, stopped, err = attackOneDamageRound(ctx, world, attacker, victim, name, false)
 	if err != nil || stopped || !dead {
 		return dead, stopped, err
+	}
+	if err := finalizePlayerDeathWithOptionalHook(world, victim, attacker.ID); err != nil {
+		return false, false, err
 	}
 	ctx.WriteString(name + krtext.Particle(name, '1') + " 쓰러졌습니다.\n")
 	return true, false, nil

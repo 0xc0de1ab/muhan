@@ -403,6 +403,10 @@ func magicEffectCurse(ctx *Context, world StatusWorld, actor model.Creature, obj
 		ctx.WriteString("\n그런 사람이 존재하지 않습니다.\n")
 		return false, nil
 	}
+	if gate := magicBasicOffensivePlayerGate(ctx, world, actor, target); !gate.Allowed {
+		ctx.WriteString(gate.Message)
+		return false, nil
+	}
 
 	if how == howCast {
 		if err := magicEffectDeductMPLegacy(world, actor, 25); err != nil {
@@ -458,7 +462,7 @@ func magicEffectDeductMPLegacy(world StatusWorld, actor model.Creature, cost int
 	if refreshed, ok := world.Creature(actor.ID); ok {
 		mp = creatureStat(refreshed, "mpCurrent")
 	}
-	return setCreatureStat(world, actor.ID, "mpCurrent", mp-cost)
+	return setCreatureStat(world, actor.ID, "mpCurrent", maxInt(0, mp-cost))
 }
 
 func isArmor(world InventoryWorld, object model.ObjectInstance) bool {

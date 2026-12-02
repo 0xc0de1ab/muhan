@@ -133,7 +133,7 @@ func TestInvinceTrainHandlerCaretakerPromptAndDowngradeLikeLegacy(t *testing.T) 
 	if err != nil {
 		t.Fatalf("handler() error = %v", err)
 	}
-	wantPrompt := "초인이 무적수련을 하려면 경험치 200만이 필요합니다.\n무적수련 이후 경험치가 1억이 안되면 무적으로 직업이 바뀝니다.\n무적수련을 하시겠습니까?(예/아니오): "
+	wantPrompt := "초인이 무적수련을 하려면 경험치 100만이 필요합니다.\n무적수련 이후 경험치가 1억이 안되면 무적으로 직업이 바뀝니다.\n무적수련을 하시겠습니까?(예/아니오): "
 	if status != StatusDoPrompt || ctx.OutputString() != wantPrompt {
 		t.Fatalf("status/output = %d/%q, want %q", status, ctx.OutputString(), wantPrompt)
 	}

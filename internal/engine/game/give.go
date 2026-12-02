@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"strconv"
 	"strings"
 
@@ -168,7 +169,7 @@ func parseGiveMoney(item string) (int, bool) {
 	return parseGiveLegacyAtol(amountText), true
 }
 
-func parseGiveLegacyAtol(text string) int {
+func parseBoundedLegacyAtol(text string) int {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return 0
@@ -186,9 +187,20 @@ func parseGiveLegacyAtol(text string) int {
 		if r < '0' || r > '9' {
 			break
 		}
-		value = value*10 + int(r-'0')
+		digit := int(r - '0')
+		if value > (math.MaxInt-digit)/10 {
+			if sign < 0 {
+				return -math.MaxInt
+			}
+			return math.MaxInt
+		}
+		value = value*10 + digit
 	}
 	return sign * value
+}
+
+func parseGiveLegacyAtol(text string) int {
+	return parseBoundedLegacyAtol(text)
 }
 
 func currentGiveActor(world GiveWorld, playerID model.PlayerID) (model.Player, model.Creature, model.Room, error) {

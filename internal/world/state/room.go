@@ -15,14 +15,19 @@ import (
 // Called from MoveObject when crossing room boundary, DropCreatureGoldToRoom,
 // death corpse/item scatter, etc. (D phase - floor persistence)
 func (w *World) MarkRoomObjectsDirty(rid model.RoomID) {
-	if rid.IsZero() {
+	if w == nil || rid.IsZero() {
 		return
 	}
 	w.dirtyMu.Lock()
 	if w.roomObjectDirty == nil {
 		w.roomObjectDirty = make(map[model.RoomID]int64)
 	}
+	if w.roomObjectDirtySeq == nil {
+		w.roomObjectDirtySeq = make(map[model.RoomID]uint64)
+	}
+	w.nextDirtySeq++
 	w.roomObjectDirty[rid] = time.Now().Unix()
+	w.roomObjectDirtySeq[rid] = w.nextDirtySeq
 	w.dirtyMu.Unlock()
 }
 
@@ -34,11 +39,42 @@ func (w *World) Room(id model.RoomID) (model.Room, bool) {
 	w.rLockDomains(true, true, true, true, true, true, true)
 	defer w.rUnlockDomains(true, true, true, true, true, true, true)
 
-	room, ok := w.rooms[id]
+	_, room, ok := w.resolveRoomLocked(id)
 	if !ok {
 		return model.Room{}, false
 	}
 	return cloneRoom(room), true
+}
+
+func (w *World) resolveRoomLocked(id model.RoomID) (model.RoomID, model.Room, bool) {
+	if room, ok := w.rooms[id]; ok {
+		return id, room, true
+	}
+	raw := strings.TrimSpace(string(id))
+	if raw == "" {
+		return "", model.Room{}, false
+	}
+	numStr := raw
+	if after, ok := strings.CutPrefix(raw, "room:"); ok {
+		numStr = after
+	} else if len(raw) > 1 && (raw[0] == 'r' || raw[0] == 'R') {
+		numStr = raw[1:]
+	}
+	num, err := strconv.Atoi(strings.TrimSpace(numStr))
+	if err != nil || num < 0 {
+		return "", model.Room{}, false
+	}
+	for _, candidate := range []model.RoomID{
+		model.RoomID(fmt.Sprintf("room:%05d", num)),
+		model.RoomID(fmt.Sprintf("room:%04d", num)),
+		model.RoomID(fmt.Sprintf("room:%d", num)),
+		model.RoomID(fmt.Sprintf("%d", num)),
+	} {
+		if room, ok := w.rooms[candidate]; ok {
+			return candidate, room, true
+		}
+	}
+	return "", model.Room{}, false
 }
 
 // AllRoomIDs returns a slice of all room IDs in the world.
@@ -256,10 +292,11 @@ func (w *World) MoveCreatureToRoom(creatureID model.CreatureID, roomID model.Roo
 	if !ok {
 		return fmt.Errorf("move creature %q to room %q: creature not found", creatureID, roomID)
 	}
-	toRoom, ok := w.rooms[roomID]
+	resolvedRoomID, toRoom, ok := w.resolveRoomLocked(roomID)
 	if !ok {
 		return fmt.Errorf("move creature %q to room %q: target room not found", creatureID, roomID)
 	}
+	roomID = resolvedRoomID
 
 	if !creature.PlayerID.IsZero() {
 		player, ok := w.players[creature.PlayerID]
@@ -1129,13 +1166,15 @@ func (w *World) PurgeRoom(roomID model.RoomID) error {
 	w.lockDomains(true, true, true, true, true, true, true)
 	defer w.unlockDomains(true, true, true, true, true, true, true)
 
-	room, ok := w.rooms[roomID]
+	resolvedRoomID, room, ok := w.resolveRoomLocked(roomID)
 	if !ok {
 		return fmt.Errorf("purge room %q: room not found", roomID)
 	}
+	roomID = resolvedRoomID
 
 	// 1. Purge creatures (excluding players)
 	var remainingCreatures []model.CreatureID
+	seenObjs := make(map[model.ObjectInstanceID]struct{})
 	for _, cID := range room.CreatureIDs {
 		crt, exists := w.creatures[cID]
 		if !exists {
@@ -1145,8 +1184,18 @@ func (w *World) PurgeRoom(roomID model.RoomID) error {
 			remainingCreatures = append(remainingCreatures, cID)
 			continue
 		}
+		for _, oID := range append([]model.ObjectInstanceID(nil), crt.Inventory.ObjectIDs...) {
+			w.deleteObjectTreeLocked(oID, seenObjs)
+		}
+		for _, oID := range crt.Equipment {
+			w.deleteObjectTreeLocked(oID, seenObjs)
+		}
 		delete(w.creatures, cID)
 		delete(w.monsterDamage, cID)
+		delete(w.cooldowns, cID)
+		delete(w.enemies, cID)
+		delete(w.lightTimers, cID)
+		delete(w.effectExpirations, cID)
 	}
 	room.CreatureIDs = remainingCreatures
 
@@ -1156,9 +1205,8 @@ func (w *World) PurgeRoom(roomID model.RoomID) error {
 	var objIDs []model.ObjectInstanceID
 	objIDs = append(objIDs, room.Objects.ObjectIDs...)
 
-	seen := make(map[model.ObjectInstanceID]struct{})
 	for _, oID := range objIDs {
-		w.deleteObjectTreeLocked(oID, seen)
+		w.deleteObjectTreeLocked(oID, seenObjs)
 	}
 
 	w.MarkRoomObjectsDirty(roomID)

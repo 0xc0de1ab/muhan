@@ -344,3 +344,42 @@ func trainWorld(t *testing.T, roomTags []string, class int, level int, experienc
 	})
 	return loaded
 }
+
+func TestTrainHandlerTransitionsLevel100ToInvincibleLikeLegacy(t *testing.T) {
+	expNeeded, ok := trainRequiredExperience(100)
+	if !ok {
+		t.Fatal("missing exp table for level 100")
+	}
+	goldNeeded := trainRequiredGold(100, expNeeded)
+	runtime := state.NewWorld(trainWorld(t, []string{"train", "trainingBit5", "trainingBit6"}, model.ClassFighter, 100, expNeeded, goldNeeded))
+	var broadcasts []string
+
+	ctx := trainBroadcastContext(&broadcasts)
+	status, err := NewTrainHandler(runtime)(ctx, ResolvedCommand{})
+	if err != nil {
+		t.Fatalf("handler() error = %v", err)
+	}
+	wantOut := "\n당신은 무적 검사 기술을 사용할 수 있게 되었습니다.\n"
+	if status != StatusDefault || ctx.OutputString() != wantOut {
+		t.Fatalf("status/output = %d/%q, want %q", status, ctx.OutputString(), wantOut)
+	}
+	if len(broadcasts) != 1 || broadcasts[0] != "\n### Alice님께서 무적이 되셨습니다!!" {
+		t.Fatalf("broadcasts = %+v", broadcasts)
+	}
+	creature, _ := runtime.Creature("creature:alice")
+	if creature.Stats["class"] != model.ClassInvincible {
+		t.Fatalf("class = %d, want Invincible", creature.Stats["class"])
+	}
+	if creature.Level != 2 || creature.Stats["level"] != 2 {
+		t.Fatalf("level = %d/%d, want 2 after C fallthrough up_level", creature.Level, creature.Stats["level"])
+	}
+	if creature.Stats["experience"] != 0 {
+		t.Fatalf("experience = %d, want 0", creature.Stats["experience"])
+	}
+	if creature.Stats["gold"] != 0 {
+		t.Fatalf("gold = %d, want 0 after charging goldNeeded", creature.Stats["gold"])
+	}
+	if !hasAnyNormalizedFlag(creature.Metadata.Tags, "SFIGHTER") {
+		t.Fatalf("tags = %+v, want SFIGHTER", creature.Metadata.Tags)
+	}
+}

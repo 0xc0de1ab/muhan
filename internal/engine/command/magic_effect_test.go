@@ -331,6 +331,30 @@ func TestDefaultDrinkMagicEffectRemoveBlindness(t *testing.T) {
 	}
 }
 
+func TestDefaultDrinkMagicEffectRemoveBlindnessPotionIgnoresSpellFail(t *testing.T) {
+	useSpellFailRoll(t, 99)
+	loaded := drinkWorld(t, "room:tavern", "2", "50")
+	alice := loaded.Creatures["creature:alice"]
+	alice.Metadata.Tags = append(alice.Metadata.Tags, "PBLIND")
+	alice.Stats["class"] = int(model.ClassThief)
+	loaded.Creatures[alice.ID] = alice
+	runtime := state.NewWorld(loaded)
+	potion := loaded.Objects["object:potion"]
+
+	ctx := &Context{ActorID: "player:alice"}
+	success, err := defaultDrinkMagicEffect(ctx, runtime, alice, potion, ResolvedCommand{})
+	if err != nil {
+		t.Fatalf("defaultDrinkMagicEffect error = %v", err)
+	}
+	if !success {
+		t.Fatalf("defaultDrinkMagicEffect success = false, want true for potion")
+	}
+	updated, _ := runtime.Creature(alice.ID)
+	if hasAnyNormalizedFlag(updated.Metadata.Tags, "blind", "pblind") {
+		t.Fatalf("tags = %+v, want blind removed", updated.Metadata.Tags)
+	}
+}
+
 func TestDefaultDrinkMagicEffectRemoveBlindnessNotBlindText(t *testing.T) {
 	useSpellFailRoll(t, 0)
 	loaded := drinkWorld(t, "room:tavern", "2", "50")
@@ -2554,11 +2578,18 @@ func TestDefaultReadScrollMagicEffectHostileStateTargets(t *testing.T) {
 
 func TestDefaultReadScrollMagicEffectBefuddlePlayerTargetDoesNotSetPlayerFlag(t *testing.T) {
 	loaded := readScrollWorld(t, "room:library", "1", "13")
+	alicePlayer := loaded.Players["player:alice"]
+	alicePlayer.Metadata.Tags = append(alicePlayer.Metadata.Tags, "PCHAOS")
+	loaded.Players[alicePlayer.ID] = alicePlayer
+	alice := loaded.Creatures["creature:alice"]
+	alice.Metadata.Tags = append(alice.Metadata.Tags, "PCHAOS")
+	loaded.Creatures[alice.ID] = alice
 	mustAddLookPlayer(t, loaded, model.Player{
 		ID:          "player:bob",
 		DisplayName: "Bob",
 		CreatureID:  "creature:bob",
 		RoomID:      "room:library",
+		Metadata:    model.Metadata{Tags: []string{"PCHAOS"}},
 	})
 	mustAddLookCreature(t, loaded, model.Creature{
 		ID:          "creature:bob",
@@ -2566,6 +2597,7 @@ func TestDefaultReadScrollMagicEffectBefuddlePlayerTargetDoesNotSetPlayerFlag(t 
 		DisplayName: "Bob",
 		RoomID:      "room:library",
 		PlayerID:    "player:bob",
+		Metadata:    model.Metadata{Tags: []string{"PCHAOS"}},
 		Stats:       map[string]int{"hpCurrent": 10, "hpMax": 10},
 	})
 	runtime := state.NewWorld(loaded)

@@ -78,6 +78,12 @@ func magicEffectDrainExp(
 		}
 		return false, nil
 	}
+	if !isSelf {
+		if gate := magicBasicOffensivePlayerGate(ctx, world, actor, target); !gate.Allowed {
+			ctx.WriteString(gate.Message)
+			return false, nil
+		}
+	}
 
 	level := magicCreatureLevel(actor)
 
@@ -267,6 +273,10 @@ func magicEffectCharm(
 	} else {
 		if how == howPotion {
 			ctx.WriteString("그 물건은 자신에게만 사용할수 있습니다.")
+			return false, nil
+		}
+		if gate := magicBasicOffensivePlayerGate(ctx, world, actor, target); !gate.Allowed {
+			ctx.WriteString(gate.Message)
 			return false, nil
 		}
 		if how == howCast {

@@ -1,5 +1,10 @@
 package protocol
 
+import (
+	"strings"
+	"unicode/utf8"
+)
+
 const DefaultOutputLimit = 8192
 
 type OutputBuffer struct {
@@ -29,20 +34,61 @@ func NewOutputBuffer(opts ...OutputOption) *OutputBuffer {
 }
 
 func (b *OutputBuffer) AppendString(s string) int {
-	if b == nil {
+	if b == nil || len(s) == 0 {
 		return 0
 	}
 
-	written := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\n' {
-			b.appendByte('\r')
-			written++
+	written := len(s) + strings.Count(s, "\n")
+	if b.limit <= 0 {
+		return written
+	}
+
+	if written >= b.limit {
+		start := len(s)
+		exp := 0
+		for start > 0 && exp < b.limit {
+			start--
+			if s[start] == '\n' {
+				exp += 2
+			} else {
+				exp++
+			}
 		}
-		b.appendByte(s[i])
-		written++
+		expanded := appendExpandedCRLF(make([]byte, 0, exp), s[start:])
+		if len(expanded) > b.limit {
+			expanded = expanded[len(expanded)-b.limit:]
+		}
+		expanded = trimLeadingUTF8Continuations(expanded)
+		b.buf = append(b.buf[:0], expanded...)
+		return written
+	}
+
+	b.buf = appendExpandedCRLF(b.buf, s)
+	if len(b.buf) > b.limit {
+		excess := len(b.buf) - b.limit
+		trimmed := trimLeadingUTF8Continuations(b.buf[excess:])
+		n := copy(b.buf, trimmed)
+		b.buf = b.buf[:n]
 	}
 	return written
+}
+
+func appendExpandedCRLF(dst []byte, s string) []byte {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\n' {
+			dst = append(dst, '\r', '\n')
+		} else {
+			dst = append(dst, s[i])
+		}
+	}
+	return dst
+}
+
+func trimLeadingUTF8Continuations(p []byte) []byte {
+	for skipped := 0; len(p) > 0 && skipped < utf8.UTFMax-1 && !utf8.RuneStart(p[0]); skipped++ {
+		p = p[1:]
+	}
+	return p
 }
 
 func (b *OutputBuffer) Len() int {
@@ -71,6 +117,10 @@ func (b *OutputBuffer) Drain(n int) []byte {
 		n = len(b.buf)
 	}
 	out := append([]byte(nil), b.buf[:n]...)
+	if n == len(b.buf) {
+		b.buf = b.buf[:0]
+		return out
+	}
 	copy(b.buf, b.buf[n:])
 	b.buf = b.buf[:len(b.buf)-n]
 	return out
@@ -81,16 +131,4 @@ func (b *OutputBuffer) DrainAll() []byte {
 		return nil
 	}
 	return b.Drain(len(b.buf))
-}
-
-func (b *OutputBuffer) appendByte(v byte) {
-	if b.limit <= 0 {
-		return
-	}
-	if len(b.buf) == b.limit {
-		copy(b.buf, b.buf[1:])
-		b.buf[len(b.buf)-1] = v
-		return
-	}
-	b.buf = append(b.buf, v)
 }

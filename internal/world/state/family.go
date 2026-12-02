@@ -10,14 +10,19 @@ import (
 
 // MarkFamilyNewsDirty marks a family's news as changed (for JSON sidecar persistence).
 func (w *World) MarkFamilyNewsDirty(familyID int) {
-	if familyID <= 0 {
+	if w == nil || familyID <= 0 {
 		return
 	}
 	w.dirtyMu.Lock()
 	if w.familyNewsDirty == nil {
 		w.familyNewsDirty = make(map[int]int64)
 	}
+	if w.familyNewsDirtySeq == nil {
+		w.familyNewsDirtySeq = make(map[int]uint64)
+	}
+	w.nextDirtySeq++
 	w.familyNewsDirty[familyID] = time.Now().Unix()
+	w.familyNewsDirtySeq[familyID] = w.nextDirtySeq
 	w.dirtyMu.Unlock()
 }
 

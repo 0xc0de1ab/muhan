@@ -28,8 +28,8 @@ func main() {
 		os.Exit(2)
 	}
 
-	source := filepath.Join(absRoot, "src", "global.c")
-	entries, err := extract.ExtractFile(source)
+	source := "builtin"
+	entries, err := extract.ExtractRoot(absRoot)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "extract cmdlist: %v\n", err)
 		os.Exit(2)

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/0xc0de1ab/muhan/internal/persist/jsonstore"
 	"github.com/0xc0de1ab/muhan/internal/persist/legacycrypt"
 	"github.com/0xc0de1ab/muhan/internal/persist/legacykr"
 	"github.com/0xc0de1ab/muhan/internal/world/model"
@@ -283,7 +284,11 @@ func (s *FileAliasStore) DeleteAliases(playerID model.PlayerID) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	err := os.Remove(s.path(playerID))
+	path := s.path(playerID)
+	if path == "" {
+		return fmt.Errorf("alias: unsafe path for %q", playerID)
+	}
+	err := os.Remove(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -297,6 +302,9 @@ type fileAliasRecord struct {
 
 func (s *FileAliasStore) read(playerID model.PlayerID) (fileAliasRecord, error) {
 	path := s.path(playerID)
+	if path == "" {
+		return fileAliasRecord{}, fmt.Errorf("alias: unsafe path for %q", playerID)
+	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return fileAliasRecord{}, nil
@@ -313,8 +321,8 @@ func (s *FileAliasStore) read(playerID model.PlayerID) (fileAliasRecord, error) 
 
 func (s *FileAliasStore) write(playerID model.PlayerID, record fileAliasRecord) error {
 	path := s.path(playerID)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+	if path == "" {
+		return fmt.Errorf("alias: unsafe path for %q", playerID)
 	}
 
 	var b strings.Builder
@@ -333,7 +341,7 @@ func (s *FileAliasStore) write(playerID model.PlayerID, record fileAliasRecord) 
 
 	// New writes are canonical UTF-8. Existing legacy EUC-KR/CP949 files remain
 	// readable through read(), so old alias/title data is upgraded on the next save.
-	return os.WriteFile(path, []byte(b.String()), 0o660)
+	return jsonstore.WriteBytes(path, []byte(b.String()))
 }
 
 func (s *FileAliasStore) path(playerID model.PlayerID) string {

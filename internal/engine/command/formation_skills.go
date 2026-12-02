@@ -92,8 +92,11 @@ func NewEightHandlerWithDeathFinalizer(world FormationSkillsWorld, finalizer Att
 		}
 
 		weapon, stopped, err := bashMaybeSpendWield(ctx, world, actor, weapon)
-		if err != nil || stopped {
+		if err != nil {
 			return StatusDefault, err
+		}
+		if stopped {
+			return StatusDefault, world.SetCreatureCooldown(actor.ID, eightCooldownKey, now, eightCooldownSeconds(actor))
 		}
 
 		count := minInt((chance+1)/3, len(targets))

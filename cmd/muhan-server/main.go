@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -66,8 +67,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		mux := http.NewServeMux()
 		mux.Handle("/metrics", promhttp.Handler())
 		metricsServer = &http.Server{
-			Addr:    cfg.metricsListen,
-			Handler: mux,
+			Addr:              cfg.metricsListen,
+			Handler:           mux,
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       10 * time.Second,
+			WriteTimeout:      10 * time.Second,
+			IdleTimeout:       60 * time.Second,
+			MaxHeaderBytes:    1 << 20,
 		}
 		slog.Info(fmt.Sprintf("Prometheus metrics listening on %s", cfg.metricsListen))
 		go func() {
@@ -99,6 +105,11 @@ func runServer(cfg config, stdout io.Writer, metricsServer *http.Server) error {
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if inputs.world != nil {
+			inputs.world.Close()
+		}
+	}()
 
 	writeSummary(stdout, cfg, inputs)
 	if inputs.summary.Counts.Errors > 0 {
@@ -119,10 +130,17 @@ func runServer(cfg config, stdout io.Writer, metricsServer *http.Server) error {
 	flushAll := func(tag string) {
 		flushOnce.Do(func() {
 			if inputs.world != nil {
+				var flushFailed bool
 				if err := inputs.world.FlushActivePlayersAndBanks(); err != nil {
+					flushFailed = true
 					slog.Error(fmt.Sprintf("[PERSIST] ERROR %s FlushActivePlayersAndBanks: %v", tag, err))
-				} else {
-					slog.Info(fmt.Sprintf("[PERSIST] INFO %s full flush complete (players+banks+rooms)", tag))
+				}
+				if err := inputs.world.FlushDirtyBoardsAndFamilyNews(0); err != nil {
+					flushFailed = true
+					slog.Error(fmt.Sprintf("[PERSIST] ERROR %s FlushDirtyBoardsAndFamilyNews: %v", tag, err))
+				}
+				if !flushFailed {
+					slog.Info(fmt.Sprintf("[PERSIST] INFO %s full flush complete (players+banks+rooms+boards)", tag))
 				}
 			}
 		})
@@ -431,7 +449,10 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 	options = append(options, game.WithCommandContextValues(ctxVals))
 
 	if actorID == "" {
-		options = append(options, game.WithUnauthenticatedLineHandler(login.HandleLine))
+		options = append(options,
+			game.WithUnauthenticatedLineHandler(login.HandleLine),
+			game.WithSessionCloseHandler(login.RemoveSession),
+		)
 	}
 	var loop *game.Loop
 	inputs.getLoop = func() *game.Loop {
@@ -450,26 +471,35 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 
 	// F: Context values (incl. world) injected via options; savegame etc use ctx.Values for direct access.
 
-	loopErr := make(chan error, 1)
+	loopCtx, cancelLoop := context.WithCancel(ctx)
+	defer cancelLoop()
+
+	loopDone := make(chan struct{})
+	var loopRunErr error
 	go func() {
-		loopErr <- loop.Run(ctx, events)
+		defer close(loopDone)
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error(fmt.Sprintf("[LOOP] PANIC recovered: %v\n%s", r, debug.Stack()))
+				loopRunErr = fmt.Errorf("game loop panic: %v", r)
+			}
+		}()
+		loopRunErr = loop.Run(loopCtx, events)
 	}()
 
-	// Package B: Proper OS signal handling (SIGINT, SIGTERM, SIGHUP) for graceful shutdown.
-	// On signal: [PERSIST] log, full FlushActivePlayersAndBanks (players + banks + room floor objects),
-	// cleanly unblock accept to stop serve loop, exit gracefully (defers also flush).
-	// Integrates with DM *shutdown timer (which sets shutdownLTime; its final path also uses flush).
-	// C ref (src/io.c): sock_init ignores SIGTERM/SIGPIPE, only SIGCHLD; sock_loop is while(1) with no OS signal shutdown;
-	// shutdown only via dm_shutdown setting timer -> update_shutdown does resave/save then kill -9/exit. No signal.Notify equiv.
-	// muhandown.c is just the "down for maintenance" banner server on :4000.
+	var sigCanceled atomic.Bool
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(sigCh)
 	go func() {
-		sig := <-sigCh
-		slog.Info(fmt.Sprintf("[PERSIST] INFO received OS signal %v: initiating graceful full flush + shutdown", sig))
-		flushAll("signal shutdown")
-		// Clean stop: close listener -> Accept errs -> serve returns -> defers run -> clean exit
-		_ = listener.Close()
+		select {
+		case sig := <-sigCh:
+			slog.Info(fmt.Sprintf("[PERSIST] INFO received OS signal %v: initiating graceful shutdown", sig))
+			sigCanceled.Store(true)
+			cancelLoop()
+			_ = listener.Close()
+		case <-loopCtx.Done():
+		}
 	}()
 
 	// C3: 동시 접속 수 제한
@@ -483,39 +513,41 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 	// This solves C-4 (Accept loop blocking loopErr reception).
 	go func() {
 		select {
-		case <-ctx.Done():
+		case <-loopCtx.Done():
 			slog.Info("[SHUTDOWN] Context cancelled, unblocking accept loop")
-		case err := <-loopErr:
+		case <-loopDone:
 			slog.Info("[SHUTDOWN] Game loop exited, unblocking accept loop")
-			select {
-			case loopErr <- err:
-			default:
-			}
 		}
 		_ = listener.Close()
 	}()
 
+	finishServe := func(acceptErr error) error {
+		cancelLoop()
+		<-loopDone
+		flushAll("graceful shutdown")
+		if loopRunErr != nil {
+			return loopRunErr
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if sigCanceled.Load() {
+			return nil
+		}
+		return acceptErr
+	}
+
 	var nextID uint64
 	for {
 		select {
-		case err := <-loopErr:
-			flushAll("loopErr shutdown")
-			return err
+		case <-loopDone:
+			return finishServe(nil)
 		default:
 		}
 
 		conn, err := listener.Accept()
 		if err != nil {
-			select {
-			case lerr := <-loopErr:
-				flushAll("loopErr shutdown")
-				return lerr
-			default:
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return err
+			return finishServe(err)
 		}
 
 		remoteIP := serverRemoteHost(conn.RemoteAddr())
@@ -560,7 +592,7 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 		}
 
 		id := session.ID(fmt.Sprintf("s%d", atomic.AddUint64(&nextID, 1)))
-		commands := make(chan session.Command, 16)
+		commands := make(chan session.Command, 64)
 		if err := loop.RegisterSession(id, commands, actorID); err != nil {
 			_ = conn.Close()
 			atomic.AddInt64(&activeConns, -1)
@@ -570,7 +602,8 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 				delete(ipConns, remoteIP)
 			}
 			ipConnsMu.Unlock()
-			return err
+			slog.Warn(fmt.Sprintf("register session %s failed: %v", id, err))
+			continue
 		}
 
 		s, err := session.New(id, conn, events, commands)
@@ -584,7 +617,8 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 				delete(ipConns, remoteIP)
 			}
 			ipConnsMu.Unlock()
-			return err
+			slog.Warn(fmt.Sprintf("create session %s failed: %v", id, err))
+			continue
 		}
 
 		fmt.Fprintf(stdout, "accepted: %s %s\n", id, conn.RemoteAddr())
@@ -602,6 +636,7 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 		connRemoteIP := remoteIP // capture for goroutine
 		go func() {
 			defer func() {
+				login.RemoveSession(id)
 				// C3: 세션 종료 시 카운터 감소
 				atomic.AddInt64(&activeConns, -1)
 				ipConnsMu.Lock()
@@ -611,7 +646,7 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 				}
 				ipConnsMu.Unlock()
 			}()
-			if err := s.Run(ctx); err != nil {
+			if err := s.Run(loopCtx); err != nil {
 				fmt.Fprintf(stdout, "session %s ended: %v\n", id, err)
 			}
 		}()

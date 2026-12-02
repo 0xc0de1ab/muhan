@@ -12,19 +12,6 @@ import (
 	"github.com/0xc0de1ab/muhan/internal/persist/cbin"
 )
 
-const testCommandSource = `
-struct {
-	char *cmdstr;
-	int cmdno;
-	int (*cmdfn)();
-} cmdlist[] = {
-	{ "look", 2, look },
-	{ "*teleport", 101, dm_teleport },
-	{ "push", -2, 0 },
-	{ "@", 0, 0 }
-};
-`
-
 func TestBuildSummarizesComponents(t *testing.T) {
 	root := newBundleRoot(t)
 	writeFile(t, filepath.Join(root, "objmon", "o00"), make([]byte, cbin.ObjectSize))
@@ -46,8 +33,8 @@ func TestBuildSummarizesComponents(t *testing.T) {
 	if !got.GeneratedAt.Equal(generatedAt) {
 		t.Fatalf("GeneratedAt = %s, want %s", got.GeneratedAt, generatedAt)
 	}
-	if got.CommandRegistry.Count != 3 || got.CommandRegistry.RegistryCount != 3 ||
-		got.CommandRegistry.Privileged != 1 || got.CommandRegistry.Special != 1 {
+	if got.CommandRegistry.Count != 374 || got.CommandRegistry.RegistryCount != 374 ||
+		got.CommandRegistry.Privileged != 102 || got.CommandRegistry.Special != 2 {
 		t.Fatalf("CommandRegistry = %+v", got.CommandRegistry)
 	}
 	if got.PrototypeCounts.ObjectPrototypeFiles != 1 ||
@@ -67,7 +54,7 @@ func TestBuildSummarizesComponents(t *testing.T) {
 	if got.RepairActions.Total != 0 {
 		t.Fatalf("RepairActions = %+v", got.RepairActions)
 	}
-	if got.FindingCounts.Warnings != 0 || got.FindingCounts.Errors != 0 {
+	if got.FindingCounts.Warnings != got.CommandRegistry.DuplicateNames || got.FindingCounts.Errors != 0 {
 		t.Fatalf("FindingCounts = %+v", got.FindingCounts)
 	}
 }
@@ -126,7 +113,6 @@ func newBundleRoot(t *testing.T) string {
 
 	root := t.TempDir()
 	for _, dir := range []string{
-		filepath.Join(root, "src"),
 		filepath.Join(root, "objmon"),
 		filepath.Join(root, "rooms", "r00"),
 		filepath.Join(root, "player"),
@@ -136,7 +122,6 @@ func newBundleRoot(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
-	writeFile(t, filepath.Join(root, "src", "global.c"), []byte(testCommandSource))
 	return root
 }
 

@@ -200,8 +200,11 @@ func NewShadowHandlerWithDeathFinalizer(world ShadowWorld, rng SearchRollFunc, f
 		}
 
 		weapon, stopped, err := shadowMaybeSpendWield(ctx, world, actor, weapon)
-		if err != nil || stopped {
+		if err != nil {
 			return StatusDefault, err
+		}
+		if stopped {
+			return StatusDefault, world.SetCreatureCooldown(actor.ID, shadowCooldownKey, now, shadowFailureCooldownSeconds(actor))
 		}
 		if !shadowHits(actor, victim.creature, rng) {
 			if err := world.SetCreatureCooldown(actor.ID, shadowCooldownKey, now, shadowFailureCooldownSeconds(actor)); err != nil {
@@ -224,6 +227,8 @@ func NewShadowHandlerWithDeathFinalizer(world ShadowWorld, rng SearchRollFunc, f
 				if err := finalizeMonsterDeathWithOptionalFinalizer(ctx, world, finalizer, actor, victim.creature); err != nil {
 					return StatusDefault, err
 				}
+			} else if err := finalizePlayerDeathWithOptionalHook(world, victim.creature, actor.ID); err != nil {
+				return StatusDefault, err
 			}
 			ctx.WriteString("당신은 분신들로 " + victimName + krtext.Particle(victimName, '3') + " 죽였습니다.\n")
 		}

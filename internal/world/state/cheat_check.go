@@ -14,10 +14,20 @@ var dmLogMu sync.Mutex
 
 // logDM writes DM warning messages to <root>/log/dm.log in a thread-safe manner.
 func logDM(format string, args ...any) {
+	logDMAt("log", format, args...)
+}
+
+func (w *World) logDM(format string, args ...any) {
+	logDMAt(w.logDir(), format, args...)
+}
+
+func logDMAt(dir string, format string, args ...any) {
 	dmLogMu.Lock()
 	defer dmLogMu.Unlock()
 
-	dir := "log"
+	if strings.TrimSpace(dir) == "" {
+		dir = "log"
+	}
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return
 	}
@@ -67,18 +77,20 @@ func (w *World) CheckCreatureItems(creatureID model.CreatureID) {
 
 	inventoryIDs := append([]model.ObjectInstanceID(nil), creature.Inventory.ObjectIDs...)
 
+	logDir := w.logDirLocked()
+
 	for _, objID := range equippedIDs {
-		w.scanAndDestroyBadItemsLocked(parentName, objID)
+		w.scanAndDestroyBadItemsLocked(logDir, parentName, objID)
 	}
 
 	for _, objID := range inventoryIDs {
-		w.scanAndDestroyBadItemsLocked(parentName, objID)
+		w.scanAndDestroyBadItemsLocked(logDir, parentName, objID)
 	}
 }
 
 // scanAndDestroyBadItemsLocked recursively scans objects (checking container contents)
 // and destroys any bad items.
-func (w *World) scanAndDestroyBadItemsLocked(parentName string, objectID model.ObjectInstanceID) {
+func (w *World) scanAndDestroyBadItemsLocked(logDir, parentName string, objectID model.ObjectInstanceID) {
 	if objectID.IsZero() {
 		return
 	}
@@ -87,7 +99,7 @@ func (w *World) scanAndDestroyBadItemsLocked(parentName string, objectID model.O
 		return
 	}
 
-	if w.isBadItemLocked(obj, parentName) {
+	if w.isBadItemLocked(logDir, obj, parentName) {
 		w.deleteObjectTreeLocked(objectID, map[model.ObjectInstanceID]struct{}{})
 		return
 	}
@@ -95,7 +107,7 @@ func (w *World) scanAndDestroyBadItemsLocked(parentName string, objectID model.O
 	if len(obj.Contents.ObjectIDs) > 0 {
 		children := append([]model.ObjectInstanceID(nil), obj.Contents.ObjectIDs...)
 		for _, childID := range children {
-			w.scanAndDestroyBadItemsLocked(parentName, childID)
+			w.scanAndDestroyBadItemsLocked(logDir, parentName, childID)
 		}
 	}
 }
@@ -216,7 +228,7 @@ func (w *World) isPotion(obj model.ObjectInstance) bool {
 	return false
 }
 
-func (w *World) isBadItemLocked(obj model.ObjectInstance, parentName string) bool {
+func (w *World) isBadItemLocked(logDir string, obj model.ObjectInstance, parentName string) bool {
 	objName := obj.DisplayNameOverride
 	if objName == "" {
 		if proto, ok := w.prototypes[obj.PrototypeID]; ok {
@@ -230,7 +242,7 @@ func (w *World) isBadItemLocked(obj model.ObjectInstance, parentName string) boo
 	// 1. armor > 50
 	armor := w.getObjectArmor(obj)
 	if armor > 50 {
-		logDM("나쁜!! %s : %s 방어력 : %d\n", parentName, objName, armor)
+		logDMAt(logDir, "나쁜!! %s : %s 방어력 : %d\n", parentName, objName, armor)
 		return true
 	}
 
@@ -240,7 +252,7 @@ func (w *World) isBadItemLocked(obj model.ObjectInstance, parentName string) boo
 	pdice := w.getObjectPDice(obj)
 	haha := ndice*sdice + pdice
 	if haha > 100 {
-		logDM("나쁜!! %s : %s 공격력 : %d\n", parentName, objName, haha)
+		logDMAt(logDir, "나쁜!! %s : %s 공격력 : %d\n", parentName, objName, haha)
 		return true
 	}
 
@@ -248,7 +260,7 @@ func (w *World) isBadItemLocked(obj model.ObjectInstance, parentName string) boo
 	if w.isContainer(obj) {
 		shotsmax := w.getObjectShotsMax(obj)
 		if shotsmax > 20 {
-			logDM("나쁜!! %s : %s 보따리 : %d\n", parentName, objName, shotsmax)
+			logDMAt(logDir, "나쁜!! %s : %s 보따리 : %d\n", parentName, objName, shotsmax)
 			return true
 		}
 	}
@@ -257,7 +269,7 @@ func (w *World) isBadItemLocked(obj model.ObjectInstance, parentName string) boo
 	if w.isSpecialItem(obj) {
 		pdice := w.getObjectPDice(obj)
 		if pdice == 4 {
-			logDM("나쁜!! %s : %s 이상해 : %d\n", parentName, objName, pdice)
+			logDMAt(logDir, "나쁜!! %s : %s 이상해 : %d\n", parentName, objName, pdice)
 			return true
 		}
 	}
@@ -266,7 +278,7 @@ func (w *World) isBadItemLocked(obj model.ObjectInstance, parentName string) boo
 	if w.isPotion(obj) {
 		shotscur := w.getObjectShotsCur(obj)
 		if shotscur > 50 {
-			logDM("나쁜!! %s : %s 사용회수 : %d\n", parentName, objName, shotscur)
+			logDMAt(logDir, "나쁜!! %s : %s 사용회수 : %d\n", parentName, objName, shotscur)
 			return true
 		}
 	}
@@ -274,14 +286,14 @@ func (w *World) isBadItemLocked(obj model.ObjectInstance, parentName string) boo
 	// 6. shotscur >= 1000
 	shotscur := w.getObjectShotsCur(obj)
 	if shotscur >= 1000 {
-		logDM("나쁜!! %s : %s 사용회수 : %d\n", parentName, objName, shotscur)
+		logDMAt(logDir, "나쁜!! %s : %s 사용회수 : %d\n", parentName, objName, shotscur)
 		return true
 	}
 
 	// 7. shotsmax >= 1000
 	shotsmax := w.getObjectShotsMax(obj)
 	if shotsmax >= 1000 {
-		logDM("나쁜!! %s : %s 최대회수 : %d\n", parentName, objName, shotsmax)
+		logDMAt(logDir, "나쁜!! %s : %s 최대회수 : %d\n", parentName, objName, shotsmax)
 		return true
 	}
 

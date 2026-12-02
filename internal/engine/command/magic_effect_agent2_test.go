@@ -63,10 +63,13 @@ func TestMagicEffectDrainExpSelf(t *testing.T) {
 
 func TestMagicEffectDrainExpTarget(t *testing.T) {
 	loaded := readScrollWorld(t, "room:library", "1", "48")
+	alicePlayer := loaded.Players["player:alice"]
+	alicePlayer.Metadata.Tags = append(alicePlayer.Metadata.Tags, "PCHAOS")
+	loaded.Players[alicePlayer.ID] = alicePlayer
 	alice := loaded.Creatures["creature:alice"]
 	alice.Level = 10
 	alice.Stats = map[string]int{"class": model.ClassDM, "level": 10, "experience": 1000}
-	alice.Metadata.Tags = []string{"SDREXP"}
+	alice.Metadata.Tags = []string{"SDREXP", "PCHAOS"}
 	loaded.Creatures[alice.ID] = alice
 
 	// Add Bob as a player/creature in the same room
@@ -75,6 +78,7 @@ func TestMagicEffectDrainExpTarget(t *testing.T) {
 		DisplayName: "Bob",
 		CreatureID:  "creature:bob",
 		RoomID:      "room:library",
+		Metadata:    model.Metadata{Tags: []string{"PCHAOS"}},
 	})
 	bob := model.Creature{
 		ID:          "creature:bob",
@@ -82,6 +86,7 @@ func TestMagicEffectDrainExpTarget(t *testing.T) {
 		DisplayName: "Bob",
 		PlayerID:    "player:bob",
 		RoomID:      "room:library",
+		Metadata:    model.Metadata{Tags: []string{"PCHAOS"}},
 		Stats: map[string]int{
 			"level":            5,
 			"experience":       500,
@@ -374,15 +379,20 @@ func TestMagicEffectDrainExpPotionRejectsMissingTargetBeforeLookup(t *testing.T)
 
 func TestMagicEffectDrainExpWandTargetUsesObjectDice(t *testing.T) {
 	loaded := readScrollWorld(t, "room:library", "1", "48")
+	alicePlayer := loaded.Players["player:alice"]
+	alicePlayer.Metadata.Tags = append(alicePlayer.Metadata.Tags, "PCHAOS")
+	loaded.Players[alicePlayer.ID] = alicePlayer
 	alice := loaded.Creatures["creature:alice"]
 	alice.Level = 40
 	alice.Stats = map[string]int{"level": 40, "experience": 1000}
+	alice.Metadata.Tags = append(alice.Metadata.Tags, "PCHAOS")
 	loaded.Creatures[alice.ID] = alice
 	mustAddLookPlayer(t, loaded, model.Player{
 		ID:          "player:bob",
 		DisplayName: "Bob",
 		CreatureID:  "creature:bob",
 		RoomID:      "room:library",
+		Metadata:    model.Metadata{Tags: []string{"PCHAOS"}},
 	})
 	loaded.Creatures["creature:bob"] = model.Creature{
 		ID:          "creature:bob",
@@ -390,6 +400,7 @@ func TestMagicEffectDrainExpWandTargetUsesObjectDice(t *testing.T) {
 		DisplayName: "Bob",
 		PlayerID:    "player:bob",
 		RoomID:      "room:library",
+		Metadata:    model.Metadata{Tags: []string{"PCHAOS"}},
 		Stats:       map[string]int{"level": 5, "experience": 100, "proficiencySharp": 1500},
 	}
 
@@ -692,9 +703,13 @@ func TestMagicEffectCharmSurvivalUsesLegacyText(t *testing.T) {
 
 func TestMagicEffectCharmTarget(t *testing.T) {
 	loaded := readScrollWorld(t, "room:library", "1", "56")
+	alicePlayer := loaded.Players["player:alice"]
+	alicePlayer.Metadata.Tags = append(alicePlayer.Metadata.Tags, "PCHAOS")
+	loaded.Players[alicePlayer.ID] = alicePlayer
 	alice := loaded.Creatures["creature:alice"]
 	alice.Level = 10
 	alice.Stats = map[string]int{"level": 10, "intelligence": 18}
+	alice.Metadata.Tags = append(alice.Metadata.Tags, "PCHAOS")
 	loaded.Creatures[alice.ID] = alice
 
 	// Add Bob as a player/creature in the same room, level 5 (less than Alice)
@@ -703,6 +718,7 @@ func TestMagicEffectCharmTarget(t *testing.T) {
 		DisplayName: "Bob",
 		CreatureID:  "creature:bob",
 		RoomID:      "room:library",
+		Metadata:    model.Metadata{Tags: []string{"PCHAOS"}},
 	})
 	bob := model.Creature{
 		ID:          "creature:bob",
@@ -711,6 +727,7 @@ func TestMagicEffectCharmTarget(t *testing.T) {
 		PlayerID:    "player:bob",
 		RoomID:      "room:library",
 		Level:       5,
+		Metadata:    model.Metadata{Tags: []string{"PCHAOS"}},
 		Stats: map[string]int{
 			"level": 5,
 		},
@@ -1134,12 +1151,17 @@ func TestMagicEffectAgent2TargetMessagesResolveActiveSession(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			loaded := readScrollWorld(t, "room:library", "1", "48")
+			alicePlayer := loaded.Players["player:alice"]
+			alicePlayer.Metadata.Tags = append(alicePlayer.Metadata.Tags, "PCHAOS")
+			loaded.Players[alicePlayer.ID] = alicePlayer
 			alice := loaded.Creatures["creature:alice"]
+			alice.Metadata.Tags = append(alice.Metadata.Tags, "PCHAOS")
 			mustAddLookPlayer(t, loaded, model.Player{
 				ID:          "player:bob",
 				DisplayName: "Bob",
 				CreatureID:  "creature:bob",
 				RoomID:      "room:library",
+				Metadata:    model.Metadata{Tags: []string{"PCHAOS"}},
 			})
 			bob := model.Creature{
 				ID:          "creature:bob",
@@ -1147,6 +1169,7 @@ func TestMagicEffectAgent2TargetMessagesResolveActiveSession(t *testing.T) {
 				DisplayName: "Bob",
 				PlayerID:    "player:bob",
 				RoomID:      "room:library",
+				Metadata:    model.Metadata{Tags: []string{"PCHAOS"}},
 			}
 			tt.configure(&alice, &bob)
 			loaded.Creatures[alice.ID] = alice

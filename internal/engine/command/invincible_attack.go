@@ -210,13 +210,18 @@ func NewOneKillHandlerWithDeathFinalizer(world InvincibleAttackWorld, finalizer 
 			if err := world.SetCreatureCooldown(actor.ID, oneKillCooldownKey, now, oneKillCooldownSeconds); err != nil {
 				return StatusDefault, err
 			}
-			applied, err := applyOneKillBacklash(world, actor)
+			applied, dead, err := applyOneKillBacklash(world, actor)
 			if err != nil {
 				return StatusDefault, err
 			}
 			ctx.WriteString(actorName + krtext.Particle(actorName, '1') + " 일격필살에 실패했습니다.\n")
 			if applied > 0 {
 				ctx.WriteString(fmt.Sprintf("%s%s 반격의 빈틈을 보여 %d점의 피해를 입었습니다.\n", actorName, krtext.Particle(actorName, '1'), applied))
+			}
+			if dead {
+				if err := finalizePlayerDeathWithOptionalHook(world, actor, actor.ID); err != nil {
+					return StatusDefault, err
+				}
 			}
 			return StatusDefault, roomBroadcast(ctx, room.ID, "\n"+actorName+krtext.Particle(actorName, '1')+" "+victimName+"에게 일격필살을 시도합니다.\n")
 		}
@@ -399,24 +404,24 @@ func oneKillDamage(world InventoryWorld, actor model.Creature, victim model.Crea
 	return normalizeAttackDamage(damage)
 }
 
-func applyOneKillBacklash(world InvincibleAttackWorld, actor model.Creature) (int, error) {
+func applyOneKillBacklash(world InvincibleAttackWorld, actor model.Creature) (int, bool, error) {
 	armor := creatureStat(actor, "armor")
 	hpCurrent := creatureStat(actor, "hpCurrent")
 	hpMax := creatureStat(actor, "hpMax")
 	if (100-armor) >= 200 && hpCurrent >= (hpMax/3)*2 {
-		return 0, nil
+		return 0, false, nil
 	}
 	damage := (hpCurrent / 3) * 2
 	if damage <= 0 {
-		return 0, nil
+		return 0, false, nil
 	}
-	_, applied, _, err := world.ApplyCreatureDamage(actor.ID, damage)
-	return applied, err
+	_, applied, dead, err := world.ApplyCreatureDamage(actor.ID, damage)
+	return applied, dead, err
 }
 
 func finalizeInvincibleAttackDeath(ctx *Context, world InvincibleAttackWorld, finalizer AttackDeathFinalizer, actor model.Creature, victim kickTarget) error {
 	if victim.hasPlayer {
-		return nil
+		return finalizePlayerDeathWithOptionalHook(world, victim.creature, actor.ID)
 	}
 	return finalizeMonsterDeathWithOptionalFinalizer(ctx, world, finalizer, actor, victim.creature)
 }

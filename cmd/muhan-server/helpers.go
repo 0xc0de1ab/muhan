@@ -17,6 +17,9 @@ func serverRemoteHost(addr net.Addr) string {
 		return ""
 	}
 	raw := addr.String()
+	if wsIP, ok := resolveWSClientIP(raw); ok && wsIP != "" {
+		return wsIP
+	}
 	host, _, err := net.SplitHostPort(raw)
 	if err != nil {
 		return raw
@@ -40,6 +43,14 @@ func serverSafeRootPath(root, rel string) (string, bool) {
 		return full, true
 	}
 	return "", false
+}
+
+func serverSafeChildPath(dir, name string) (string, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || strings.ContainsRune(name, 0) {
+		return "", false
+	}
+	return serverSafeRootPath(dir, name)
 }
 
 func serverRemoveFiles(paths []string) error {

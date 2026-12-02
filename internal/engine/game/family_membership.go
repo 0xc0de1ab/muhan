@@ -13,10 +13,13 @@ import (
 
 	enginecmd "github.com/0xc0de1ab/muhan/internal/engine/command"
 	"github.com/0xc0de1ab/muhan/internal/krtext"
+	"github.com/0xc0de1ab/muhan/internal/persist/jsonstore"
 	"github.com/0xc0de1ab/muhan/internal/persist/legacykr"
 	"github.com/0xc0de1ab/muhan/internal/session"
 	"github.com/0xc0de1ab/muhan/internal/world/model"
 )
+
+var familyMembershipFileMu sync.Mutex
 
 // FamilyMembershipWorld is the mutable state surface needed by the safe subset
 // of the legacy family join/leave commands.
@@ -1225,7 +1228,7 @@ func writeFamilyMembersFile(path string, members []legacyMember, familyName stri
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(sb.String()), 0644)
+	return jsonstore.WriteBytes(path, []byte(sb.String()))
 }
 
 func addFamilyMemberToFile(root string, familyID int, familyName string, memberName string, classID int) ([]legacyMember, error) {
@@ -1250,6 +1253,8 @@ func editFamilyMembersFile(root string, familyID int, familyName string, memberN
 		return nil, fmt.Errorf("family member persistence: member name is required")
 	}
 	path := filepath.Join(root, "player", "family", fmt.Sprintf("family_member_%d", familyID))
+	familyMembershipFileMu.Lock()
+	defer familyMembershipFileMu.Unlock()
 	members, fname, err := readFamilyMembersFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -1408,6 +1413,8 @@ func getOfflinePlayerFilePath(root string, name string, player model.Player) (st
 }
 
 func updateOfflinePlayerFamilyState(filePath string) error {
+	familyMembershipFileMu.Lock()
+	defer familyMembershipFileMu.Unlock()
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		return err
@@ -1417,7 +1424,7 @@ func updateOfflinePlayerFamilyState(filePath string) error {
 	}
 	data[412+6] &= 0x7f
 	data[612] = 0
-	return os.WriteFile(filePath, data, 0600)
+	return jsonstore.WriteBytes(filePath, data)
 }
 
 func familyBankFileCandidates(root string, familyName string, special int) []string {
@@ -1425,6 +1432,7 @@ func familyBankFileCandidates(root string, familyName string, special int) []str
 	if familyName != "" {
 		names = append(names, familyName)
 	}
+	base := filepath.Join(root, "player", "family", "bank")
 	var paths []string
 	for _, name := range names {
 		encoded, err := legacykr.EncodeEUCKR(name)
@@ -1436,14 +1444,18 @@ func familyBankFileCandidates(root string, familyName string, special int) []str
 			fmt.Sprintf("%s_%d", name, special),
 			name,
 		} {
-			paths = append(paths, filepath.Join(root, "player", "family", "bank", fn))
+			if confined, ok := confinedFilePath(base, fn); ok {
+				paths = append(paths, confined)
+			}
 		}
 		if encodedStr != "" {
 			for _, fn := range []string{
 				fmt.Sprintf("%s_%d", encodedStr, special),
 				encodedStr,
 			} {
-				paths = append(paths, filepath.Join(root, "player", "family", "bank", fn))
+				if confined, ok := confinedFilePath(base, fn); ok {
+					paths = append(paths, confined)
+				}
 			}
 		}
 	}
@@ -1479,6 +1491,8 @@ func loadFamilyBankFromDisk(root string, familyName string, special int) (int, b
 }
 
 func updateFamilyBankOnDisk(path string, newBalance int) error {
+	familyMembershipFileMu.Lock()
+	defer familyMembershipFileMu.Unlock()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -1487,7 +1501,7 @@ func updateFamilyBankOnDisk(path string, newBalance int) error {
 		return fmt.Errorf("invalid bank file size")
 	}
 	binary.LittleEndian.PutUint32(data[300:304], uint32(newBalance))
-	return os.WriteFile(path, data, 0600)
+	return jsonstore.WriteBytes(path, data)
 }
 
 func membershipFamilyBankRootObjectFor(world FamilyMembershipWorld, creature model.Creature, familyID int, special int) (model.ObjectInstance, bool) {

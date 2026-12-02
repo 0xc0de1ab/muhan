@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	enginecmd "github.com/0xc0de1ab/muhan/internal/engine/command"
+	"github.com/0xc0de1ab/muhan/internal/persist/jsonstore"
 	"github.com/0xc0de1ab/muhan/internal/persist/legacykr"
 	"github.com/0xc0de1ab/muhan/internal/world/model"
 )
@@ -310,10 +311,7 @@ func (s *voteSessionState) finish(ctx *enginecmd.Context) (enginecmd.Status, err
 		s.memory.recordChoice(s.actorID, choice)
 	}
 	if path := s.voteFilePath(); path != "" {
-		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-			return enginecmd.StatusDefault, err
-		}
-		if err := os.WriteFile(path, []byte(choice), 0644); err != nil {
+		if err := jsonstore.WriteBytes(path, []byte(choice)); err != nil {
 			return enginecmd.StatusDefault, err
 		}
 	}

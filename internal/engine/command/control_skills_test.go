@@ -342,7 +342,7 @@ func TestPobackHandlerCooldownPrecedesExitAndTargetLookup(t *testing.T) {
 	}
 }
 
-func TestPobackHandlerWeaponBreakOnSuccessDoesNotStartCooldown(t *testing.T) {
+func TestPobackHandlerWeaponBreakOnSuccessStartsCooldown(t *testing.T) {
 	withAttackRolls(t, 1)
 	loaded := pobackWorld(t)
 	staff := loaded.Objects["object:staff"]
@@ -369,8 +369,8 @@ func TestPobackHandlerWeaponBreakOnSuccessDoesNotStartCooldown(t *testing.T) {
 	}
 	if remaining, used, err := world.UseCreatureCooldown("creature:alice", pobackCooldownKey, time.Now().Unix(), 0); err != nil {
 		t.Fatalf("UseCreatureCooldown() error = %v", err)
-	} else if !used || remaining != 0 {
-		t.Fatalf("cooldown used/remaining = %v/%d, want no cooldown after break-return", used, remaining)
+	} else if used || remaining <= 0 {
+		t.Fatalf("cooldown used/remaining = %v/%d, want cooldown started after break-return", used, remaining)
 	}
 }
 

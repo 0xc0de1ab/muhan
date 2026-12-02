@@ -56,9 +56,12 @@ func dmForce(ctx *Context, resolved ResolvedCommand, world DMForceWorld) (Status
 		return StatusDefault, nil
 	}
 
-	// 4. Check DM rank protection: C protects exactly class DM, not every higher numeric class.
+	// 4. Reject self-targeting and privilege-escalating targets (SubDM cannot force SubDM+ / higher ranks).
+	if targetPlayer.ID == model.PlayerID(actorID) || targetCreature.ID == creature.ID {
+		return StatusPrompt, nil
+	}
 	targetClass := creatureClass(targetCreature)
-	if targetClass == model.ClassDM && class < model.ClassDM {
+	if targetClass > class || (targetClass >= model.ClassSubDM && targetClass >= class && class < model.ClassDM) {
 		return StatusPrompt, nil
 	}
 
@@ -67,8 +70,11 @@ func dmForce(ctx *Context, resolved ResolvedCommand, world DMForceWorld) (Status
 		return StatusDefault, nil
 	}
 
-	// 5. Extract the remainder of the command line after the target name
+	// 5. Extract and validate the remainder of the command line after the target name.
 	forcedCmd := extractForcedCommand(resolved)
+	if !isSafeForcedCommand(forcedCmd) {
+		return StatusPrompt, nil
+	}
 
 	// Force execution of that command on the target player connection
 	err := world.ForcePlayerCommand(targetPlayer.ID, forcedCmd)
@@ -144,4 +150,21 @@ func extractForcedCommand(resolved ResolvedCommand) string {
 		return strings.TrimSpace(strings.Join(resolved.Args[1:], " "))
 	}
 	return ""
+}
+
+func isSafeForcedCommand(forcedCmd string) bool {
+	if forcedCmd == "" || strings.ContainsAny(forcedCmd, "\r\n") {
+		return false
+	}
+	fields := strings.Fields(forcedCmd)
+	if len(fields) == 0 {
+		return false
+	}
+	for _, token := range []string{fields[0], fields[len(fields)-1]} {
+		verb := strings.ToLower(strings.TrimPrefix(token, "*"))
+		if verb == "force" || verb == "강요" || verb == "dm_force" {
+			return false
+		}
+	}
+	return true
 }

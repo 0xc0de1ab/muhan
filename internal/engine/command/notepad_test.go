@@ -36,25 +36,27 @@ func notepadTestContext(pending *PendingLineHandler, actorID string) *Context {
 }
 
 func TestNotepad_Unauthorized(t *testing.T) {
-	world := &mockNotepadWorld{
-		players: map[model.PlayerID]model.Player{
-			"player:alice": {ID: "player:alice", CreatureID: "creature:alice"},
-		},
-		creatures: map[model.CreatureID]model.Creature{
-			"creature:alice": {ID: "creature:alice", Stats: map[string]int{"class": 1}}, // Ordinary class
-		},
-	}
-	ctx := &Context{ActorID: "player:alice"}
-	handler := NewNotepadHandler(world, t.TempDir())
-	status, err := handler(ctx, ResolvedCommand{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if status != StatusPrompt {
-		t.Errorf("expected StatusPrompt, got %v", status)
-	}
-	if ctx.OutputString() != "" {
-		t.Errorf("expected no output, got %q", ctx.OutputString())
+	for _, class := range []int{1, model.ClassCaretaker, model.ClassBulsa} {
+		world := &mockNotepadWorld{
+			players: map[model.PlayerID]model.Player{
+				"player:alice": {ID: "player:alice", CreatureID: "creature:alice"},
+			},
+			creatures: map[model.CreatureID]model.Creature{
+				"creature:alice": {ID: "creature:alice", Stats: map[string]int{"class": class}},
+			},
+		}
+		ctx := &Context{ActorID: "player:alice"}
+		handler := NewNotepadHandler(world, t.TempDir())
+		status, err := handler(ctx, ResolvedCommand{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status != StatusPrompt {
+			t.Errorf("class %d: expected StatusPrompt, got %v", class, status)
+		}
+		if ctx.OutputString() != "" {
+			t.Errorf("class %d: expected no output, got %q", class, ctx.OutputString())
+		}
 	}
 }
 
@@ -65,7 +67,7 @@ func TestNotepad_CRUD(t *testing.T) {
 			"player:dm": {ID: "player:dm", CreatureID: "creature:dm"},
 		},
 		creatures: map[model.CreatureID]model.Creature{
-			"creature:dm": {ID: "creature:dm", Stats: map[string]int{"class": 10}}, // Caretaker
+			"creature:dm": {ID: "creature:dm", Stats: map[string]int{"class": model.ClassSubDM}},
 		},
 	}
 
@@ -217,7 +219,7 @@ func TestNotepadPaginatesPlainReadLikeLegacyViewFile(t *testing.T) {
 			"player:dm": {ID: "player:dm", CreatureID: "creature:dm"},
 		},
 		creatures: map[model.CreatureID]model.Creature{
-			"creature:dm": {ID: "creature:dm", Stats: map[string]int{"class": model.ClassCaretaker}},
+			"creature:dm": {ID: "creature:dm", Stats: map[string]int{"class": model.ClassSubDM}},
 		},
 	}
 
@@ -269,7 +271,7 @@ func TestNotepadDeleteIgnoresUnlinkFailureLikeC(t *testing.T) {
 			"player:dm": {ID: "player:dm", CreatureID: "creature:dm"},
 		},
 		creatures: map[model.CreatureID]model.Creature{
-			"creature:dm": {ID: "creature:dm", Stats: map[string]int{"class": model.ClassCaretaker}},
+			"creature:dm": {ID: "creature:dm", Stats: map[string]int{"class": model.ClassSubDM}},
 		},
 	}
 	ctx := &Context{ActorID: "player:dm"}

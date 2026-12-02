@@ -269,12 +269,11 @@ func EncodeJSON(w io.Writer, bundle Bundle) error {
 }
 
 func buildCommandRegistrySummary(root string) (CommandRegistrySummary, ComponentFindingCount) {
-	source := filepath.Join(root, "src", "global.c")
 	registry, entries, err := table.LoadLegacyRegistry(root)
 	analysis := table.Analyze(entries)
 
 	summary := CommandRegistrySummary{
-		Source:         source,
+		Source:         "builtin",
 		Count:          len(entries),
 		RegistryCount:  len(registry.Commands()),
 		Privileged:     analysis.Privileged.Count,

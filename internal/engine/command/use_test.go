@@ -663,16 +663,35 @@ func TestUseHandlerRoutesUseFromFloorWandToFloorObject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DispatchLine() error = %v", err)
 	}
-	if status != StatusDefault || ctx.OutputString() != "" {
-		t.Fatalf("status/output = %d/%q, want C-style floor wand no-op", status, ctx.OutputString())
+	if status != StatusDefault || ctx.OutputString() != "\n아무런 일도 일어나지 않습니다.\n" {
+		t.Fatalf("status/output = %d/%q, want floor wand zero magicPower no-op", status, ctx.OutputString())
 	}
 	wand, _ := runtime.Object("object:floor-wand")
-	if got := wand.Properties["shotsCurrent"]; got != "1" {
-		t.Fatalf("floor wand shotsCurrent = %q, want pre-decremented 1", got)
+	if got := wand.Properties["shotsCurrent"]; got != "2" {
+		t.Fatalf("floor wand shotsCurrent = %q, want unconsumed 2", got)
+	}
+
+	if _, err := runtime.SetObjectProperty("object:floor-wand", "shotsCurrent", "0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtime.SetObjectProperty("object:floor-wand", "magicPower", "3"); err != nil {
+		t.Fatal(err)
+	}
+	ctx2 := &Context{ActorID: "player:alice"}
+	status, err = dispatcher.DispatchLine(ctx2, "바닥마법봉 사용")
+	if err != nil {
+		t.Fatalf("DispatchLine() error = %v", err)
+	}
+	if status != StatusDefault || ctx2.OutputString() != "\n모두 써버렸습니다.\n" {
+		t.Fatalf("exhausted floor wand status/output = %d/%q, want exhausted message", status, ctx2.OutputString())
+	}
+	wand, _ = runtime.Object("object:floor-wand")
+	if got := wand.Properties["shotsCurrent"]; got != "0" {
+		t.Fatalf("exhausted floor wand shotsCurrent = %q, want 0 (no negative charge)", got)
 	}
 }
 
-func TestUseHandlerFloorWandLightUsesZapObjDoubleChargeLikeC(t *testing.T) {
+func TestUseHandlerFloorWandLightConsumesSingleCharge(t *testing.T) {
 	useSpellFailRoll(t, 0)
 	loaded := useWorld(t)
 	room := loaded.Rooms["room:plaza"]
@@ -708,8 +727,8 @@ func TestUseHandlerFloorWandLightUsesZapObjDoubleChargeLikeC(t *testing.T) {
 		t.Fatalf("creature tags = %+v, want PLIGHT", creature.Metadata.Tags)
 	}
 	wand, _ := runtime.Object("object:floor-wand")
-	if got := wand.Properties["shotsCurrent"]; got != "0" {
-		t.Fatalf("floor wand shotsCurrent = %q, want double-decremented 0", got)
+	if got := wand.Properties["shotsCurrent"]; got != "1" {
+		t.Fatalf("floor wand shotsCurrent = %q, want single-decremented 1", got)
 	}
 }
 

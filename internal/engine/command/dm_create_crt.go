@@ -81,6 +81,12 @@ func dmCreateCrt(ctx *Context, resolved ResolvedCommand, world DMCreateCrtWorld)
 		}
 	}
 
+	const maxDMCreateCrtTotal = 20
+	if total < 1 || total > maxDMCreateCrtTotal {
+		ctx.WriteString(fmt.Sprintf("한번에 소환할 수 있는 수량은 1-%d입니다.\n", maxDMCreateCrtTotal))
+		return StatusDefault, nil
+	}
+
 	protoID := model.CreatureID(fmt.Sprintf("creature:m%02d:%d", num/100, num%100))
 	_, ok = world.CreaturePrototype(protoID)
 	if !ok {

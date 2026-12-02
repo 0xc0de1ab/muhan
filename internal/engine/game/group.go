@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	enginecmd "github.com/0xc0de1ab/muhan/internal/engine/command"
 	"github.com/0xc0de1ab/muhan/internal/krtext"
@@ -419,7 +420,7 @@ func NewGroupTalkHandler(world GroupWorld, groups *GroupMemory) enginecmd.Handle
 			return send(activeSession.ID, session.Command{Write: out})
 		}
 
-		out := fmt.Sprintf("%s 그룹원들에게 \"%s\"라고 말합니다.\n", actorSubject(playerDisplayName(world, ctx.ActorID)), message)
+		out := renderLegacyColorForContext(ctx, fmt.Sprintf("{청%s 그룹원들에게 \"%s\"라고 말합니다.}\n", actorSubject(playerDisplayName(world, ctx.ActorID)), message))
 		actorClass := actorGroupClass(world, ctx.ActorID)
 		sendGroupTalk := func(actorID string, leaderTarget bool) error {
 			if actorHasGroupFlag(world, actorID, "PIGNOR", "ignoreTalk", "talkIgnore", "ignoreAllTalk") &&
@@ -493,32 +494,72 @@ func NewGroupMoveHandler(world GroupWorld, groups *GroupMemory, base enginecmd.H
 			}
 		}
 		leaderName := playerDisplayName(world, actorID)
+		nowUnix := time.Now().Unix()
 		for _, follower := range groups.FollowersOf(actorID) {
-			if _, ok := activeByActor[follower]; !ok {
+			activeSession, ok := activeByActor[follower]
+			if !ok {
 				continue
 			}
 			if playerRoomID(world, model.PlayerID(follower)) != fromRoom {
 				continue
 			}
-			if err := world.MovePlayer(model.PlayerID(follower), exitName); err != nil {
+			if !groupFollowerCanFollow(world, follower, nowUnix) {
 				continue
 			}
-			viewer := enginecmd.LookViewerFromContext(&enginecmd.Context{
-				ActorID: follower,
-				Values:  ctx.Values,
-			})
-			viewer, room, err := enginecmd.CurrentRoom(world, viewer)
-			if err != nil {
+			followerCtx := &enginecmd.Context{
+				SessionID: string(activeSession.ID),
+				ActorID:   follower,
+				Values:    ctx.Values,
+			}
+			if _, err := base(followerCtx, resolved); err != nil {
+				continue
+			}
+			if playerRoomID(world, model.PlayerID(follower)) != toRoom {
 				continue
 			}
 			out := fmt.Sprintf("\n%s님을 따라갑니다.\n", leaderName)
-			out += enginecmd.RenderRoomLook(world, room, viewer)
-			if err := send(activeByActor[follower].ID, session.Command{Write: out}); err != nil {
+			if rendered := followerCtx.OutputString(); rendered != "" {
+				out += rendered
+			} else {
+				viewer := enginecmd.LookViewerFromContext(followerCtx)
+				viewer, room, err := enginecmd.CurrentRoom(world, viewer)
+				if err != nil {
+					continue
+				}
+				out += enginecmd.RenderRoomLook(world, room, viewer)
+			}
+			if err := send(activeSession.ID, session.Command{Write: out}); err != nil {
 				return status, err
 			}
 		}
 		return status, nil
 	}
+}
+
+func groupFollowerCanFollow(world GroupWorld, followerID string, nowUnix int64) bool {
+	if world == nil || followerID == "" {
+		return false
+	}
+	player, ok := world.Player(model.PlayerID(followerID))
+	if !ok || player.CreatureID.IsZero() {
+		return false
+	}
+	creature, ok := world.Creature(player.CreatureID)
+	if !ok {
+		return false
+	}
+	if hasAnyNormalizedFlag(player.Metadata.Tags, "PBLIND", "blind", "blinded", "MBLIND", "PSILNC", "silence", "silenced") ||
+		creatureHasAnyFlag(creature, "PBLIND", "blind", "blinded", "MBLIND", "PSILNC", "silence", "silenced") {
+		return false
+	}
+	if cooldownReader, ok := world.(interface {
+		CreatureCooldownExpires(model.CreatureID, string) (int64, bool, error)
+	}); ok {
+		if expires, found, err := cooldownReader.CreatureCooldownExpires(creature.ID, "attack"); err == nil && found && nowUnix < expires {
+			return false
+		}
+	}
+	return true
 }
 
 func groupForActor(groups *GroupMemory, actorID string) (string, []string, bool) {

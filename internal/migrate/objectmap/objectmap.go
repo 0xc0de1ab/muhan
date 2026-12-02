@@ -288,7 +288,8 @@ func properties(record cbin.ObjectRecord) map[string]string {
 	if record.Weight != 0 {
 		props["weight"] = strconv.Itoa(int(record.Weight))
 	}
-	addInt8Property(props, "type", record.Type)
+	// Type 0 is legacy SHARP (sword/blade), so always persist even when zero.
+	props["type"] = strconv.Itoa(int(record.Type))
 	if objectKind(record.Type) == model.ObjectKindWand {
 		props["kind"] = string(model.ObjectKindWand)
 	}

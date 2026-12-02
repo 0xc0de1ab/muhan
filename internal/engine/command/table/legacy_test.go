@@ -2,9 +2,6 @@ package table
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
-	"runtime"
 	"slices"
 	"testing"
 
@@ -31,9 +28,13 @@ struct {
 `
 
 func TestLoadLegacyRegistryResolvesFixtureCommands(t *testing.T) {
-	registry, entries, err := LoadLegacyRegistry(writeLegacyRoot(t, fixtureSource))
+	fixtureEntries, err := extract.ExtractSource(fixtureSource)
 	if err != nil {
-		t.Fatalf("LoadLegacyRegistry() error = %v", err)
+		t.Fatalf("ExtractSource() error = %v", err)
+	}
+	registry, entries, err := LoadRegistryFromEntries(fixtureEntries)
+	if err != nil {
+		t.Fatalf("LoadRegistryFromEntries() error = %v", err)
 	}
 	if len(entries) != 8 {
 		t.Fatalf("entries = %d, want 8", len(entries))
@@ -153,13 +154,13 @@ func TestAnalyzeReportsNameIssuesAndSummaries(t *testing.T) {
 	}
 }
 
-func TestLoadLegacyRegistryFromRepositoryGlobalC(t *testing.T) {
-	registry, entries, err := LoadLegacyRegistry(repoRoot(t))
+func TestLoadLegacyRegistryBuiltIn(t *testing.T) {
+	registry, entries, err := LoadLegacyRegistry("")
 	if err != nil {
-		t.Fatalf("LoadLegacyRegistry(repo root) error = %v", err)
+		t.Fatalf("LoadLegacyRegistry() error = %v", err)
 	}
-	if len(entries) != 373 {
-		t.Fatalf("entries = %d, want 373", len(entries))
+	if len(entries) != 374 {
+		t.Fatalf("entries = %d, want 374", len(entries))
 	}
 
 	analysis := Analyze(entries)
@@ -212,33 +213,6 @@ func TestLoadLegacyRegistryFromRepositoryGlobalC(t *testing.T) {
 			}
 		})
 	}
-}
-
-func writeLegacyRoot(t *testing.T, source string) string {
-	t.Helper()
-
-	root := t.TempDir()
-	src := filepath.Join(root, "src")
-	if err := os.Mkdir(src, 0o755); err != nil {
-		t.Fatalf("Mkdir(src) error = %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(src, "global.c"), []byte(source), 0o644); err != nil {
-		t.Fatalf("WriteFile(global.c) error = %v", err)
-	}
-	return root
-}
-
-func repoRoot(t *testing.T) string {
-	t.Helper()
-	if os.Getenv("CI") != "" || testing.Short() {
-		t.Skip("skipping test requiring legacy src/ in CI or short mode")
-	}
-
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed")
-	}
-	return filepath.Clean(filepath.Join(filepath.Dir(file), "../../../.."))
 }
 
 func runeError() rune {

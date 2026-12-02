@@ -48,14 +48,36 @@ func (w *World) GetEffectExpiration(creatureID model.CreatureID, tag string) (in
 }
 
 func (w *World) SetEffectExpiration(creatureID model.CreatureID, tag string, expires int64) {
+	if w == nil {
+		return
+	}
 	w.lockDomains(true, true, true, true, true, true, true)
 	defer w.unlockDomains(true, true, true, true, true, true, true)
+	if w.effectExpirations == nil {
+		w.effectExpirations = map[model.CreatureID]map[string]int64{}
+	}
 	m, ok := w.effectExpirations[creatureID]
 	if !ok {
 		m = map[string]int64{}
 		w.effectExpirations[creatureID] = m
 	}
 	m[tag] = expires
+}
+
+func (w *World) DeleteEffectExpiration(creatureID model.CreatureID, tag string) {
+	if w == nil {
+		return
+	}
+	w.lockDomains(true, true, true, true, true, true, true)
+	defer w.unlockDomains(true, true, true, true, true, true, true)
+	m, ok := w.effectExpirations[creatureID]
+	if !ok {
+		return
+	}
+	delete(m, tag)
+	if len(m) == 0 {
+		delete(w.effectExpirations, creatureID)
+	}
 }
 
 // LegacyValues returns the legacy AT_WAR, CALLWAR1, and CALLWAR2 integer values.
@@ -153,8 +175,9 @@ func buildLegacyAliasIndex(groups [][]string) map[string][]string {
 }
 
 // backgroundSaver is a minimal worker to pull I/O off the main game loop (C phase start).
-func (w *World) backgroundSaver() {
-	for req := range w.saveQueue {
+func (w *World) backgroundSaver(ch <-chan saveRequest, saverDone chan struct{}) {
+	defer close(saverDone)
+	for req := range ch {
 		if req.done != nil {
 			close(req.done)
 			continue
@@ -176,8 +199,7 @@ func (w *World) backgroundSaver() {
 			}
 		}
 		if req.familyID > 0 {
-
-			_ = req.familyID
+			w.syncVerifyFamilyNewsSaved(req.familyID)
 		}
 	}
 }

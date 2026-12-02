@@ -495,6 +495,11 @@ func magicEffectApplyBasicOffensiveDamage(
 		}
 	}
 
+	if message := magicBasicOffensiveRestrictionMessage(actor, magicPower); message != "" {
+		ctx.WriteString(message)
+		return false, nil
+	}
+
 	if how == howCast && !isSelfTarget {
 		actor, err = magicBasicOffensiveConsumeMP(world, actor, osp.mp)
 		if err != nil {
@@ -508,10 +513,6 @@ func magicEffectApplyBasicOffensiveDamage(
 	dmg := rollDice(osp.nDice, osp.sDice, osp.pDice+bns)
 	if dmg < 1 {
 		dmg = 1
-	}
-	if message := magicBasicOffensiveRestrictionMessage(actor, magicPower); message != "" {
-		ctx.WriteString(message)
-		return false, nil
 	}
 
 	damageWorld, ok := world.(magicCreatureDamageWorld)
@@ -680,6 +681,8 @@ func magicEffectApplyBasicOffensiveDamage(
 					return false, err
 				}
 			}
+		} else if err := finalizePlayerDeathWithOptionalHook(world, updatedTarget, actor.ID); err != nil {
+			return false, err
 		}
 	}
 

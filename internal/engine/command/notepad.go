@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/0xc0de1ab/muhan/internal/persist/jsonstore"
 	"github.com/0xc0de1ab/muhan/internal/persist/legacykr"
 	"github.com/0xc0de1ab/muhan/internal/world/model"
 )
@@ -45,7 +46,7 @@ func notepad(ctx *Context, resolved ResolvedCommand, world DMNotepadWorld, root 
 	}
 
 	class := creatureClass(creature)
-	if class < model.ClassCaretaker {
+	if class < model.ClassSubDM {
 		return StatusPrompt, nil
 	}
 
@@ -105,26 +106,25 @@ func (s *notepadState) handleLine(ctx *Context, line string) (Status, error) {
 	notepadMu.Lock()
 	defer notepadMu.Unlock()
 
-	if err := os.MkdirAll(filepath.Dir(s.filePath), 0o755); err != nil {
-		return StatusDefault, err
-	}
-
-	_, err := os.Stat(s.filePath)
-	if os.IsNotExist(err) {
-		header := "            === DM Notepad ===\n\n"
-		if err := os.WriteFile(s.filePath, []byte(header), 0o644); err != nil {
+	const maxNotepadBytes = 512 * 1024
+	var content []byte
+	existing, err := os.ReadFile(s.filePath)
+	if err != nil {
+		if !os.IsNotExist(err) {
 			return StatusDefault, err
 		}
+		content = []byte("            === DM Notepad ===\n\n")
+	} else {
+		content = existing
 	}
 
-	f, err := os.OpenFile(s.filePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		return StatusDefault, err
+	truncated := sanitizeDMInputText(firstNBytes(line, 79))
+	if len(content)+len(truncated)+1 > maxNotepadBytes {
+		return StatusDefault, fmt.Errorf("notepad: maximum file size (%d bytes) exceeded", maxNotepadBytes)
 	}
-	defer f.Close()
-
-	truncated := firstNBytes(line, 79)
-	if _, err := f.WriteString(truncated + "\n"); err != nil {
+	content = append(content, truncated...)
+	content = append(content, '\n')
+	if err := jsonstore.WriteBytes(s.filePath, content); err != nil {
 		return StatusDefault, err
 	}
 

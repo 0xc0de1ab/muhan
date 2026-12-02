@@ -31,8 +31,11 @@ func dmSaveAllPly(ctx *Context, resolved ResolvedCommand, world DMSaveAllPlyWorl
 		creatureID = model.CreatureID(ctx.ActorID)
 	}
 
-	_, ok := world.Creature(creatureID)
+	creature, ok := world.Creature(creatureID)
 	if !ok {
+		return StatusDefault, nil
+	}
+	if creatureClass(creature) < model.ClassSubDM {
 		return StatusDefault, nil
 	}
 

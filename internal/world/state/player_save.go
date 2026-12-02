@@ -214,6 +214,14 @@ func (w *World) MergePlayerSaveIntoWorld(save PlayerSaveData) error {
 	w.lockDomains(true, true, true, true, true, true, true)
 	defer w.unlockDomains(true, true, true, true, true, true, true)
 
+	oldPlayer, hadOldPlayer := w.players[save.Player.ID]
+	if resolvedRoomID, _, ok := w.resolveRoomLocked(save.Player.RoomID); ok {
+		save.Player.RoomID = resolvedRoomID
+		if save.Creature != nil {
+			save.Creature.RoomID = resolvedRoomID
+		}
+	}
+
 	// Merge player
 	w.players[save.Player.ID] = save.Player
 
@@ -221,8 +229,39 @@ func (w *World) MergePlayerSaveIntoWorld(save PlayerSaveData) error {
 		w.creatures[save.Creature.ID] = *save.Creature
 	}
 
+	if hadOldPlayer && !oldPlayer.CreatureID.IsZero() && (save.Creature == nil || oldPlayer.CreatureID != save.Creature.ID) {
+		delete(w.creatures, oldPlayer.CreatureID)
+	}
+	if hadOldPlayer && oldPlayer.RoomID != save.Player.RoomID {
+		if oldRoom, ok := w.rooms[oldPlayer.RoomID]; ok {
+			oldRoom.PlayerIDs = removeID(oldRoom.PlayerIDs, save.Player.ID)
+			if !oldPlayer.CreatureID.IsZero() {
+				oldRoom.CreatureIDs = removeID(oldRoom.CreatureIDs, oldPlayer.CreatureID)
+			}
+			w.rooms[oldPlayer.RoomID] = oldRoom
+		}
+	}
+	if toRoom, ok := w.rooms[save.Player.RoomID]; ok {
+		toRoom.PlayerIDs = w.insertPlayerIDLegacySortedLocked(toRoom.PlayerIDs, save.Player.ID)
+		if save.Creature != nil && !save.Creature.ID.IsZero() {
+			toRoom.CreatureIDs = w.insertCreatureIDLegacySortedLocked(toRoom.CreatureIDs, save.Creature.ID)
+		}
+		w.rooms[save.Player.RoomID] = toRoom
+	}
+
 	for _, obj := range save.Objects {
-		w.objects[obj.ID] = obj
+		if !obj.Location.RoomID.IsZero() {
+			if resolvedID, _, ok := w.resolveRoomLocked(obj.Location.RoomID); ok {
+				obj.Location.RoomID = resolvedID
+			}
+		}
+		if existing, exists := w.objects[obj.ID]; exists {
+			if !objectLocationEqual(existing.Location, obj.Location) {
+				w.removeObjectFromHolderLocked(obj.ID, existing.Location)
+			}
+		}
+		w.objects[obj.ID] = cloneObject(obj)
+		w.addObjectToHolderLocked(obj.ID, obj.Location)
 	}
 
 	return nil
@@ -246,8 +285,13 @@ func (w *World) FlushActivePlayersAndBanks() error {
 
 	w.rLockDomains(true, true, true, true, true, true, true)
 	playerIDs := make([]model.PlayerID, 0, len(w.players))
+	playerBankIDs := make([]model.BankID, 0, len(w.players))
 	for pid := range w.players {
 		playerIDs = append(playerIDs, pid)
+		bankID := model.BankID("bank:player:" + string(pid))
+		if _, exists := w.banks[bankID]; exists {
+			playerBankIDs = append(playerBankIDs, bankID)
+		}
 	}
 	familyBankIDs := make([]model.BankID, 0)
 	for bid := range w.banks {
@@ -262,11 +306,10 @@ func (w *World) FlushActivePlayersAndBanks() error {
 		if err := w.SavePlayer(pid); err != nil && firstErr == nil {
 			firstErr = err
 		}
-		bankID := model.BankID("bank:player:" + string(pid))
-		if _, exists := w.banks[bankID]; exists {
-			if err := w.SaveBank(bankID); err != nil && firstErr == nil {
-				firstErr = err
-			}
+	}
+	for _, bankID := range playerBankIDs {
+		if err := w.SaveBank(bankID); err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
 
@@ -312,50 +355,56 @@ func (w *World) FlushDirtyPlayersAndBanks(since int64) error {
 	}
 
 	w.dirtyMu.Lock()
-	dirtyPlayers := make([]model.PlayerID, 0)
+	dirtyPlayers := make(map[model.PlayerID]uint64)
 	for pid, ts := range w.playerDirty {
 		if ts >= since {
-			dirtyPlayers = append(dirtyPlayers, pid)
+			dirtyPlayers[pid] = w.playerDirtySeq[pid]
 		}
 	}
-	dirtyBanks := make([]model.BankID, 0)
+	dirtyBanks := make(map[model.BankID]uint64)
 	for bid, ts := range w.bankDirty {
 		if ts >= since {
-			dirtyBanks = append(dirtyBanks, bid)
+			dirtyBanks[bid] = w.bankDirtySeq[bid]
 		}
 	}
 	w.dirtyMu.Unlock()
 
 	var firstErr error
-	successfullySavedPlayers := make([]model.PlayerID, 0, len(dirtyPlayers))
-	successfullySavedBanks := make([]model.BankID, 0, len(dirtyBanks))
+	successfullySavedPlayers := make(map[model.PlayerID]uint64, len(dirtyPlayers))
+	successfullySavedBanks := make(map[model.BankID]uint64, len(dirtyBanks))
 
-	for _, pid := range dirtyPlayers {
+	for pid, seq := range dirtyPlayers {
 		if err := w.SavePlayer(pid); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 		} else {
-			successfullySavedPlayers = append(successfullySavedPlayers, pid)
+			successfullySavedPlayers[pid] = seq
 		}
 	}
-	for _, bid := range dirtyBanks {
+	for bid, seq := range dirtyBanks {
 		if err := w.SaveBank(bid); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 		} else {
-			successfullySavedBanks = append(successfullySavedBanks, bid)
+			successfullySavedBanks[bid] = seq
 		}
 	}
 
-	// Only clear entries that were successfully saved (critical durability fix)
+	// Only clear entries whose sequence matches the snapshot saved above.
 	w.dirtyMu.Lock()
-	for _, pid := range successfullySavedPlayers {
-		delete(w.playerDirty, pid)
+	for pid, seq := range successfullySavedPlayers {
+		if w.playerDirtySeq[pid] == seq {
+			delete(w.playerDirty, pid)
+			delete(w.playerDirtySeq, pid)
+		}
 	}
-	for _, bid := range successfullySavedBanks {
-		delete(w.bankDirty, bid)
+	for bid, seq := range successfullySavedBanks {
+		if w.bankDirtySeq[bid] == seq {
+			delete(w.bankDirty, bid)
+			delete(w.bankDirtySeq, bid)
+		}
 	}
 	w.dirtyMu.Unlock()
 
@@ -508,7 +557,7 @@ func (w *World) MergeRoomObjectsSaveIntoWorld(save RoomObjectsSave) error {
 	if w == nil || save.RoomID.IsZero() {
 		return nil
 	}
-	if len(save.Objects) == 0 && len(save.Properties) == 0 {
+	if save.SchemaVersion == 0 && len(save.Objects) == 0 && len(save.Properties) == 0 {
 		return nil
 	}
 
@@ -543,6 +592,23 @@ func (w *World) MergeRoomObjectsSaveIntoWorld(save RoomObjectsSave) error {
 		objs = append(objs, obj)
 	}
 
+	// If save came from a full room-floor snapshot (or empty floor snapshot when properties
+	// were not the only payload), remove stale floor objects that are no longer in save.Objects.
+	if len(save.Objects) > 0 || len(save.Properties) == 0 {
+		var keptIDs []model.ObjectInstanceID
+		for _, oldID := range room.Objects.ObjectIDs {
+			if _, ok := seen[oldID]; ok {
+				keptIDs = append(keptIDs, oldID)
+				continue
+			}
+			if existing, exists := w.objects[oldID]; exists && existing.Location.RoomID == save.RoomID {
+				delete(w.objects, oldID)
+			}
+		}
+		room.Objects.ObjectIDs = keptIDs
+		w.rooms[save.RoomID] = room
+	}
+
 	for _, obj := range objs {
 		// Conflict handling: if ID already exists with different location (e.g. static load
 		// vs persisted runtime floor object, or restart edge), re-home properly.
@@ -551,11 +617,12 @@ func (w *World) MergeRoomObjectsSaveIntoWorld(save RoomObjectsSave) error {
 				w.removeObjectFromHolderLocked(obj.ID, existing.Location)
 			}
 		}
-		w.objects[obj.ID] = obj
+		cloned := cloneObject(obj)
+		w.objects[obj.ID] = cloned
 		// Ensure holder links (room top-level + recursive container contents)
-		w.addObjectToHolderLocked(obj.ID, obj.Location)
+		w.addObjectToHolderLocked(obj.ID, cloned.Location)
 		// Also make sure any nested contents are wired (they were saved with correct Location)
-		for _, childID := range obj.Contents.ObjectIDs {
+		for _, childID := range cloned.Contents.ObjectIDs {
 			if child, ok := w.objects[childID]; ok {
 				w.addObjectToHolderLocked(childID, child.Location)
 			}
@@ -573,31 +640,34 @@ func (w *World) FlushDirtyRoomObjects(since int64) error {
 	}
 
 	w.dirtyMu.Lock()
-	dirtyRooms := make([]model.RoomID, 0)
+	dirtyRooms := make(map[model.RoomID]uint64)
 	for rid, ts := range w.roomObjectDirty {
 		if ts >= since {
-			dirtyRooms = append(dirtyRooms, rid)
+			dirtyRooms[rid] = w.roomObjectDirtySeq[rid]
 		}
 	}
 	w.dirtyMu.Unlock()
 
 	var firstErr error
-	successfullySaved := make([]model.RoomID, 0, len(dirtyRooms))
+	successfullySaved := make(map[model.RoomID]uint64, len(dirtyRooms))
 
-	for _, rid := range dirtyRooms {
+	for rid, seq := range dirtyRooms {
 		if err := w.SaveRoomObjects(rid); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 		} else {
-			successfullySaved = append(successfullySaved, rid)
+			successfullySaved[rid] = seq
 		}
 	}
 
-	// Clear only successful (critical fix pattern)
+	// Clear only entries whose sequence matches the saved snapshot.
 	w.dirtyMu.Lock()
-	for _, rid := range successfullySaved {
-		delete(w.roomObjectDirty, rid)
+	for rid, seq := range successfullySaved {
+		if w.roomObjectDirtySeq[rid] == seq {
+			delete(w.roomObjectDirty, rid)
+			delete(w.roomObjectDirtySeq, rid)
+		}
 	}
 	w.dirtyMu.Unlock()
 
@@ -635,7 +705,7 @@ func (w *World) SaveBoardPosts(boardDir string) error {
 		return fmt.Errorf("save board posts: boardDir required")
 	}
 
-	dbRoot := w.dbRoot
+	dbRoot := w.DBRoot()
 	if dbRoot == "" {
 		return fmt.Errorf("save board posts %s: dbRoot not set", boardDir)
 	}
@@ -645,6 +715,9 @@ func (w *World) SaveBoardPosts(boardDir string) error {
 	}
 
 	boardPath := filepath.Join(dbRoot, "board", boardDir)
+	w.boardFileMu.Lock()
+	defer w.boardFileMu.Unlock()
+
 	board, _, err := boardmap.MapBoardDir(dbRoot, boardPath)
 	if err != nil {
 		// If board dir missing (rare for known), still allow empty save? but error for now
@@ -715,7 +788,7 @@ func (w *World) SaveFamilyNews(familyID int, content string) error {
 	if familyID <= 0 {
 		return fmt.Errorf("save family news: familyID required")
 	}
-	dbRoot := w.dbRoot
+	dbRoot := w.DBRoot()
 	if dbRoot == "" {
 		return fmt.Errorf("save family news %d: dbRoot not set", familyID)
 	}
@@ -734,12 +807,19 @@ func (w *World) SaveFamilyNews(familyID int, content string) error {
 	}
 
 	path := filepath.Join(jsonDir, fmt.Sprintf("family_news_%d.json", familyID))
+	w.dirtyMu.Lock()
+	seqBefore := w.familyNewsDirtySeq[familyID]
+	w.dirtyMu.Unlock()
+
 	if err := jsonstore.WriteJSON(path, saveData); err != nil {
 		log.Printf("[PERSIST] ERROR SaveFamilyNews %d: %v", familyID, err)
 		return fmt.Errorf("save family news %d: %w", familyID, err)
 	}
 	w.dirtyMu.Lock()
-	delete(w.familyNewsDirty, familyID)
+	if w.familyNewsDirtySeq[familyID] == seqBefore {
+		delete(w.familyNewsDirty, familyID)
+		delete(w.familyNewsDirtySeq, familyID)
+	}
 	w.dirtyMu.Unlock()
 	return nil
 }
@@ -784,51 +864,61 @@ func (w *World) FlushDirtyBoardsAndFamilyNews(since int64) error {
 	}
 
 	w.dirtyMu.Lock()
-	dirtyBoards := make([]string, 0)
+	dirtyBoards := make(map[string]uint64)
 	for bdir, ts := range w.boardDirty {
 		if ts >= since {
-			dirtyBoards = append(dirtyBoards, bdir)
+			dirtyBoards[bdir] = w.boardDirtySeq[bdir]
 		}
 	}
-	dirtyFamilies := make([]int, 0)
+	dirtyFamilies := make(map[int]uint64)
 	for fid, ts := range w.familyNewsDirty {
 		if ts >= since {
-			dirtyFamilies = append(dirtyFamilies, fid)
+			dirtyFamilies[fid] = w.familyNewsDirtySeq[fid]
 		}
 	}
 	w.dirtyMu.Unlock()
 
 	var firstErr error
-	successBoards := make([]string, 0, len(dirtyBoards))
-	successFams := make([]int, 0, len(dirtyFamilies))
+	successBoards := make(map[string]uint64, len(dirtyBoards))
+	successFams := make(map[int]uint64, len(dirtyFamilies))
 
-	for _, bdir := range dirtyBoards {
+	for bdir, seq := range dirtyBoards {
 		if err := w.SaveBoardPosts(bdir); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 		} else {
-			successBoards = append(successBoards, bdir)
+			successBoards[bdir] = seq
 		}
 	}
 	// Family news writes are persisted directly at the mutation site; this flush can
 	// only clear dirty markers when the direct sidecar save is already present.
-	for _, fid := range dirtyFamilies {
-		if _, ok, err := LoadFamilyNews(w.dbRoot, fid); err != nil {
+	dbRoot := w.DBRoot()
+	for fid, seq := range dirtyFamilies {
+		if dbRoot == "" {
+			continue
+		}
+		if _, ok, err := LoadFamilyNews(dbRoot, fid); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 		} else if ok {
-			successFams = append(successFams, fid)
+			successFams[fid] = seq
 		}
 	}
 
 	w.dirtyMu.Lock()
-	for _, b := range successBoards {
-		delete(w.boardDirty, b)
+	for b, seq := range successBoards {
+		if w.boardDirtySeq[b] == seq {
+			delete(w.boardDirty, b)
+			delete(w.boardDirtySeq, b)
+		}
 	}
-	for _, f := range successFams {
-		delete(w.familyNewsDirty, f)
+	for f, seq := range successFams {
+		if w.familyNewsDirtySeq[f] == seq {
+			delete(w.familyNewsDirty, f)
+			delete(w.familyNewsDirtySeq, f)
+		}
 	}
 	w.dirtyMu.Unlock()
 

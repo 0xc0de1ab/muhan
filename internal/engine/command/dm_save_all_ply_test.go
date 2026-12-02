@@ -35,18 +35,19 @@ func (m *mockDMSaveAllPlyWorld) SaveAllPlayers() error {
 
 func TestDMSaveAllPly_Handler(t *testing.T) {
 	for _, tt := range []struct {
-		name  string
-		class int
+		name     string
+		class    int
+		wantSave bool
 	}{
-		{name: "ordinary", class: model.ClassFighter},
-		{name: "invincible", class: model.ClassInvincible},
-		{name: "zonemaker", class: legacyClassZoneMaker},
-		{name: "caretaker", class: model.ClassCaretaker},
-		{name: "bulsa", class: model.ClassBulsa},
-		{name: "sub dm", class: model.ClassSubDM},
-		{name: "dm", class: model.ClassDM},
+		{name: "ordinary", class: model.ClassFighter, wantSave: false},
+		{name: "invincible", class: model.ClassInvincible, wantSave: false},
+		{name: "zonemaker", class: legacyClassZoneMaker, wantSave: false},
+		{name: "caretaker", class: model.ClassCaretaker, wantSave: false},
+		{name: "bulsa", class: model.ClassBulsa, wantSave: false},
+		{name: "sub dm", class: model.ClassSubDM, wantSave: true},
+		{name: "dm", class: model.ClassDM, wantSave: true},
 	} {
-		t.Run("caster saves all like C - "+tt.name, func(t *testing.T) {
+		t.Run("class check - "+tt.name, func(t *testing.T) {
 			world := &mockDMSaveAllPlyWorld{
 				players: map[model.PlayerID]model.Player{
 					"player:caster": {ID: "player:caster", CreatureID: "creature:caster"},
@@ -85,8 +86,8 @@ func TestDMSaveAllPly_Handler(t *testing.T) {
 			if got := ctx.OutputString(); got != "" {
 				t.Errorf("expected no C-visible success output, got %q", got)
 			}
-			if !world.saveCalled {
-				t.Error("expected SaveAllPlayers to be called")
+			if world.saveCalled != tt.wantSave {
+				t.Errorf("world.saveCalled = %v, want %v", world.saveCalled, tt.wantSave)
 			}
 		})
 	}

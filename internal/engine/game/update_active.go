@@ -176,6 +176,16 @@ var legacyBonus = [...]int{
 	9, 9, 9, 9, 9, 9,
 }
 
+func activeLegacyBonus(stat int) int {
+	if stat < 0 {
+		return legacyBonus[0]
+	}
+	if stat >= len(legacyBonus) {
+		return legacyBonus[len(legacyBonus)-1]
+	}
+	return legacyBonus[stat]
+}
+
 // UpdateActiveMonsters iterates all active monsters and runs AI, ticking, and combat logic.
 func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 	if world == nil {
@@ -434,6 +444,7 @@ func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 
 				if mrand(1, 20) >= toHit && !charmed {
 					// Hit!
+					targetDied := false
 					if creatureHasAnyFlag(c, "MBRETH", "breath") && mrand(1, 30) < 5 {
 						// Breath attack
 						wp1 := creatureHasAnyFlag(c, "MBRWP1", "breath-type-1")
@@ -449,7 +460,7 @@ func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 							}
 							roomMsg := fmt.Sprintf("\n%s%s %s에게 퉤! 침을 뱉습니다!", c.DisplayName, mPart, targetName)
 							_ = world.BroadcastRoom(room.ID, sessionID, roomMsg)
-							applyDamageToPlayer(world, targetPlayer, c, dmg)
+							targetDied = applyDamageToPlayer(world, targetPlayer, c, dmg)
 						} else if wp1 && wp2 {
 							// Poison gas
 							dmg := rollDice((c.Level+3)/4, 2, 1)
@@ -458,11 +469,13 @@ func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 							}
 							roomMsg := fmt.Sprintf("\n%s%s %s에게 고약한 냄새가 나는 입김을 뿜어댑니다!", c.DisplayName, mPart, targetName)
 							_ = world.BroadcastRoom(room.ID, sessionID, roomMsg)
-							if sessionID != "" {
-								_ = world.WriteToSession(sessionID, fmt.Sprintf("\n%s%s 당신을 중독시켰습니다.", c.DisplayName, mPart), false)
+							targetDied = applyDamageToPlayer(world, targetPlayer, c, dmg)
+							if !targetDied {
+								if sessionID != "" {
+									_ = world.WriteToSession(sessionID, fmt.Sprintf("\n%s%s 당신을 중독시켰습니다.", c.DisplayName, mPart), false)
+								}
+								_, _ = world.UpdatePlayerTags(targetPlayer.ID, []string{"PPOISN", "poisoned"}, nil)
 							}
-							_, _ = world.UpdatePlayerTags(targetPlayer.ID, []string{"PPOISN", "poisoned"}, nil)
-							applyDamageToPlayer(world, targetPlayer, c, dmg)
 						} else if !wp1 && wp2 {
 							// Cold breath
 							resistCold := creatureHasAnyFlag(targetPC, "PRCOLD", "resist-cold")
@@ -476,7 +489,7 @@ func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 							}
 							roomMsg := fmt.Sprintf("\n%s%s %s에게 냉기를 내뿜습니다!", c.DisplayName, mPart, targetName)
 							_ = world.BroadcastRoom(room.ID, sessionID, roomMsg)
-							applyDamageToPlayer(world, targetPlayer, c, dmg)
+							targetDied = applyDamageToPlayer(world, targetPlayer, c, dmg)
 						} else {
 							// Fire breath
 							resistFire := creatureHasAnyFlag(targetPC, "PRFIRE", "resist-fire")
@@ -490,7 +503,7 @@ func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 							}
 							roomMsg := fmt.Sprintf("\n%s%s %s에게 불을 뿜습니다!", c.DisplayName, mPart, targetName)
 							_ = world.BroadcastRoom(room.ID, sessionID, roomMsg)
-							applyDamageToPlayer(world, targetPlayer, c, dmg)
+							targetDied = applyDamageToPlayer(world, targetPlayer, c, dmg)
 						}
 					} else if creatureHasAnyFlag(c, "MENEDR", "energy-drain") && mrand(1, 100) < 10 {
 						// Energy drain
@@ -568,8 +581,11 @@ func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 							}
 						} else {
 							// Apply damage
-							applyDamageToPlayer(world, targetPlayer, c, dmg)
+							targetDied = applyDamageToPlayer(world, targetPlayer, c, dmg)
 						}
+					}
+					if targetDied {
+						continue
 					}
 
 					// Poison check
@@ -605,7 +621,7 @@ func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 
 					switch class {
 					case model.ClassAssassin:
-						chance := (((c.Level+3)/4)-((targetPC.Level+3)/4))*5 + legacyBonus[c.Stats["dexterity"]]*6
+						chance := (((c.Level+3)/4)-((targetPC.Level+3)/4))*5 + activeLegacyBonus(c.Stats["dexterity"])*6
 						if chance > 80 {
 							chance = 80
 						}
@@ -613,7 +629,7 @@ func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 							crtPoison(world, c, targetPlayer, t)
 						}
 					case model.ClassBarbarian:
-						chance := 50 + (((c.Level+3)/4)-((targetPC.Level+3)/4))*5 + legacyBonus[c.Stats["strength"]]*3 + (legacyBonus[c.Stats["dexterity"]]-legacyBonus[targetPC.Stats["dexterity"]])*2
+						chance := 50 + (((c.Level+3)/4)-((targetPC.Level+3)/4))*5 + activeLegacyBonus(c.Stats["strength"])*3 + (activeLegacyBonus(c.Stats["dexterity"])-activeLegacyBonus(targetPC.Stats["dexterity"]))*2
 						if chance > 85 {
 							chance = 85
 						}
@@ -621,7 +637,7 @@ func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 							crtKick(world, c, targetPlayer, t)
 						}
 					case model.ClassCleric, model.ClassPaladin:
-						chance := 50 + (((c.Level+3)/4)-((targetPC.Level+3)/4))*5 + legacyBonus[c.Stats["piety"]]*3
+						chance := 50 + (((c.Level+3)/4)-((targetPC.Level+3)/4))*5 + activeLegacyBonus(c.Stats["piety"])*3
 						if class == model.ClassPaladin {
 							chance += 15
 						} else {
@@ -634,7 +650,7 @@ func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 							crtTurn(world, c, targetPlayer, t)
 						}
 					case model.ClassFighter:
-						chance := 50 + (((c.Level+3)/4)-((targetPC.Level+3)/4))*3 + legacyBonus[c.Stats["strength"]]*3 + (legacyBonus[c.Stats["dexterity"]]-legacyBonus[targetPC.Stats["dexterity"]])*2
+						chance := 50 + (((c.Level+3)/4)-((targetPC.Level+3)/4))*3 + activeLegacyBonus(c.Stats["strength"])*3 + (activeLegacyBonus(c.Stats["dexterity"])-activeLegacyBonus(targetPC.Stats["dexterity"]))*2
 						if chance > 85 {
 							chance = 85
 						}
@@ -642,7 +658,7 @@ func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 							crtBash(world, c, targetPlayer, t)
 						}
 					case model.ClassMage:
-						chance := (((c.Level+3)/4)-((targetPC.Level+3)/4))*5 + legacyBonus[c.Stats["intelligence"]]*5
+						chance := (((c.Level+3)/4)-((targetPC.Level+3)/4))*5 + activeLegacyBonus(c.Stats["intelligence"])*5
 						if chance > 80 {
 							chance = 80
 						}
@@ -650,7 +666,7 @@ func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 							crtAbsorb(world, c, targetPlayer, t)
 						}
 					case model.ClassRanger:
-						chance := (((c.Level+3)/4)-((targetPC.Level+3)/4))*5 + legacyBonus[c.Stats["dexterity"]]*6
+						chance := (((c.Level+3)/4)-((targetPC.Level+3)/4))*5 + activeLegacyBonus(c.Stats["dexterity"])*6
 						if chance > 80 {
 							chance = 80
 						}
@@ -659,6 +675,9 @@ func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 						}
 					}
 
+					if latestPC, ok := world.Creature(targetPC.ID); !ok || latestPC.RoomID != room.ID || creatureStat(latestPC, "hpCurrent") <= 0 {
+						continue
+					}
 					if creatureHasAnyFlag(c, "MDISIT", "dissolveItems") && mrand(1, 100) <= 15 {
 						legacyMonsterDissolveItem(world, c, targetPlayer)
 					}
@@ -792,10 +811,10 @@ func findCurrentEnemy(world UpdateActiveWorld, room model.Room, c model.Creature
 	return model.Player{}, false
 }
 
-func applyDamageToPlayer(world UpdateActiveWorld, player model.Player, monster model.Creature, damage int) {
+func applyDamageToPlayer(world UpdateActiveWorld, player model.Player, monster model.Creature, damage int) bool {
 	pc, ok := world.Creature(player.CreatureID)
 	if !ok {
-		return
+		return false
 	}
 	_, applied, dead, _ := world.ApplyCreatureDamage(pc.ID, damage)
 	_ = world.RecordCreatureDamage(pc.ID, monster.ID, applied)
@@ -811,6 +830,7 @@ func applyDamageToPlayer(world UpdateActiveWorld, player model.Player, monster m
 
 	if dead {
 		_ = killPlayer(world, player, monster)
+		return true
 	} else {
 		_, _ = world.AddEnemy(monster.ID, pc.ID)
 		_, _ = world.AddEnemy(pc.ID, monster.ID)
@@ -834,6 +854,7 @@ func applyDamageToPlayer(world UpdateActiveWorld, player model.Player, monster m
 			}
 		}
 	}
+	return false
 }
 
 func killPlayer(world UpdateActiveWorld, player model.Player, monster model.Creature) error {
@@ -846,30 +867,38 @@ func killPlayer(world UpdateActiveWorld, player model.Player, monster model.Crea
 		return nil
 	}
 
-	hpMax := creatureStat(pc, "hpMax")
-	mpMax := creatureStat(pc, "mpMax")
-	mpCur := creatureStat(pc, "mpCurrent")
+	if dw, ok := world.(interface {
+		PlayerDeath(model.PlayerID, model.CreatureID) error
+	}); ok {
+		if err := dw.PlayerDeath(player.ID, monster.ID); err != nil {
+			return err
+		}
+	} else {
+		hpMax := creatureStat(pc, "hpMax")
+		mpMax := creatureStat(pc, "mpMax")
+		mpCur := creatureStat(pc, "mpCurrent")
 
-	if err := world.SetCreatureStat(pc.ID, "hpCurrent", hpMax); err != nil {
-		return err
-	}
-	newMp := mpCur
-	if mpMax/10 > newMp {
-		newMp = mpMax / 10
-	}
-	if err := world.SetCreatureStat(pc.ID, "mpCurrent", newMp); err != nil {
-		return err
-	}
+		if err := world.SetCreatureStat(pc.ID, "hpCurrent", hpMax); err != nil {
+			return err
+		}
+		newMp := mpCur
+		if mpMax/10 > newMp {
+			newMp = mpMax / 10
+		}
+		if err := world.SetCreatureStat(pc.ID, "mpCurrent", newMp); err != nil {
+			return err
+		}
 
-	if _, err := world.UpdatePlayerTags(player.ID, nil, []string{"PPOISN", "poison", "PDISEA", "disease"}); err != nil {
-		return err
-	}
+		if _, err := world.UpdatePlayerTags(player.ID, nil, []string{"PPOISN", "poison", "PDISEA", "disease"}); err != nil {
+			return err
+		}
 
-	if err := world.MovePlayerToRoom(player.ID, model.RoomID("room:1008")); err != nil {
-		return err
-	}
+		if err := world.MovePlayerToRoom(player.ID, model.RoomID("room:1008")); err != nil {
+			return err
+		}
 
-	_ = world.SavePlayer(player.ID)
+		_ = world.SavePlayer(player.ID)
+	}
 
 	sessionID := activePlayerSessionID(world, player.ID)
 	if sessionID != "" {
@@ -879,7 +908,7 @@ func killPlayer(world UpdateActiveWorld, player model.Player, monster model.Crea
 
 	if !roomHasAnyFlag(room, "RSUVIV", "survival") {
 		playerName := pc.DisplayName
-		_ = world.BroadcastAll(fmt.Sprintf("\n### 애석하게도 %s님이 %s에게 죽었습니다.", playerName, monster.DisplayName))
+		_ = world.BroadcastAll(fmt.Sprintf("\n{빨### 애석하게도 %s님이 %s에게 죽었습니다.}", playerName, monster.DisplayName))
 	}
 
 	return nil
@@ -3378,6 +3407,9 @@ func (w *loopUpdateActiveWorld) BroadcastRoom(roomID model.RoomID, excludeSessio
 func (w *loopUpdateActiveWorld) SavePlayer(playerID model.PlayerID) error {
 	return w.l.SavePlayer(playerID)
 }
+func (w *loopUpdateActiveWorld) PlayerDeath(playerID model.PlayerID, attackerID model.CreatureID) error {
+	return w.w.PlayerDeath(playerID, attackerID)
+}
 func (w *loopUpdateActiveWorld) MoveObjectToCreatureInventory(objectID model.ObjectInstanceID, creatureID model.CreatureID) error {
 	return w.w.MoveObjectToCreatureInventory(objectID, creatureID)
 }
@@ -3395,4 +3427,7 @@ func (w *loopUpdateActiveWorld) RecalculateAC(creatureID model.CreatureID) error
 }
 func (w *loopUpdateActiveWorld) RecalculateTHACO(creatureID model.CreatureID) error {
 	return w.l.RecalculateTHACO(creatureID)
+}
+func (w *loopUpdateActiveWorld) SetEffectExpiration(creatureID model.CreatureID, tag string, expires int64) {
+	w.l.SetEffectExpiration(creatureID, tag, expires)
 }

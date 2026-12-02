@@ -76,25 +76,30 @@ func dmCrtName(ctx *Context, resolved ResolvedCommand, world DMCrtNameWorld) (St
 		return StatusPrompt, nil
 	}
 
+	cleanValue := sanitizeDMInputText(value)
+	if strings.TrimSpace(cleanValue) == "" && flag != "-m" {
+		return StatusPrompt, nil
+	}
+
 	var updateKey string
 	var outputMsg string
 
 	if flag == "" {
 		updateKey = "name"
 		outputMsg = "\n이름이 바뀌었습니다."
-		truncated := truncateString(value, 79)
+		truncated := truncateString(cleanValue, 79)
 		if err := world.UpdateCreatureProperty(crt.ID, updateKey, truncated); err != nil {
 			return StatusDefault, err
 		}
 	} else if flag == "-d" {
 		updateKey = "description"
 		outputMsg = "\n출력문이 바뀌었습니다."
-		truncated := truncateString(value, 79)
+		truncated := truncateString(cleanValue, 79)
 		if err := world.UpdateCreatureProperty(crt.ID, updateKey, truncated); err != nil {
 			return StatusDefault, err
 		}
 	} else if flag == "-t" {
-		truncated := truncateString(value, 79)
+		truncated := truncateString(cleanValue, 79)
 		if err := world.UpdateCreatureProperty(crt.ID, "talk", truncated); err != nil {
 			return StatusDefault, err
 		}
@@ -104,7 +109,7 @@ func dmCrtName(ctx *Context, resolved ResolvedCommand, world DMCrtNameWorld) (St
 		outputMsg = "\n대화문이 바뀌었습니다."
 	} else if flag == "-k" {
 		if flagNum >= 1 && flagNum <= 3 {
-			truncated := truncateString(value, 19)
+			truncated := truncateString(cleanValue, 19)
 			key1 := fmt.Sprintf("key[%d]", flagNum-1)
 			key2 := fmt.Sprintf("key/%d", flagNum)
 			if err := world.UpdateCreatureProperty(crt.ID, key1, truncated); err != nil {
@@ -126,7 +131,7 @@ func dmCrtName(ctx *Context, resolved ResolvedCommand, world DMCrtNameWorld) (St
 	} else {
 		updateKey = "name"
 		outputMsg = "\n이름이 바뀌었습니다."
-		truncated := truncateString(value, 79)
+		truncated := truncateString(cleanValue, 79)
 		if err := world.UpdateCreatureProperty(crt.ID, updateKey, truncated); err != nil {
 			return StatusDefault, err
 		}

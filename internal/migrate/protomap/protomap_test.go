@@ -58,6 +58,9 @@ func TestBuildMapsTempObjectFileAndEUCKRName(t *testing.T) {
 	if got.DisplayName != "가" {
 		t.Fatalf("displayName = %q, want 가", got.DisplayName)
 	}
+	if got.Kind != model.ObjectKindWeapon || got.Properties["type"] != "0" {
+		t.Fatalf("sharp type = kind:%q props:%+v, want weapon + type=0", got.Kind, got.Properties)
+	}
 	if got.Metadata.LegacyPath != "objmon/o00" || got.Metadata.RecordIndex != 0 ||
 		got.Metadata.RecordOffset != 0 {
 		t.Fatalf("metadata = %+v", got.Metadata)

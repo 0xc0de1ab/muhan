@@ -39,37 +39,13 @@ func NewInvinceTrainHandler(world InvinceTrainWorld) Handler {
 			return StatusDefault, err
 		}
 
-		if trainActorHasAnyFlag(player, creature, "PBLIND", "blind") {
-			ctx.WriteString("당신은 눈이 멀어 무적수련을 할 수 없습니다!")
-			return StatusDefault, nil
-		}
 		roomID := trainActorRoomID(player, creature)
 		room, ok := world.Room(roomID)
 		if !ok {
 			return StatusDefault, fmt.Errorf("invince_train actor %q room %q not found", creature.ID, roomID)
 		}
-		if !roomHasAnyFlag(room, "train", "rtrain", "training") {
-			ctx.WriteString("이 곳은 수련장이 아닙니다!")
-			return StatusDefault, nil
-		}
-		if creatureClass(creature) < model.ClassInvincible {
-			ctx.WriteString("무적 이상만 가능합니다.")
-			return StatusDefault, nil
-		}
-
-		training, ok := invinceTrainingForRoom(room)
-		if !ok {
-			ctx.WriteString("이 곳은 수련장이 아닙니다!")
-			return StatusDefault, nil
-		}
-		if trainActorHasAnyFlag(player, creature, training.tag) {
-			ctx.WriteString("이미 이 직업의 무적수련을 했습니다.")
-			return StatusDefault, nil
-		}
-
-		trainingCount := invinceTrainingCostCount(player, creature)
-		if creatureStat(creature, "experience") < 1000000*trainingCount {
-			ctx.WriteString(fmt.Sprintf("무적수련을 하려면 경험치 %d만이 필요합니다.", 100*trainingCount))
+		_, trainingCount, allowed := validateInvinceTraining(ctx, player, creature, room)
+		if !allowed {
 			return StatusDefault, nil
 		}
 
@@ -99,6 +75,38 @@ func (s *invinceTrainingConfirmState) handleLine(ctx *Context, line string) (Sta
 	return StatusDefault, nil
 }
 
+func validateInvinceTraining(ctx *Context, player model.Player, creature model.Creature, room model.Room) (invinceTrainingSpec, int, bool) {
+	if trainActorHasAnyFlag(player, creature, "PBLIND", "blind") {
+		ctx.WriteString("당신은 눈이 멀어 무적수련을 할 수 없습니다!")
+		return invinceTrainingSpec{}, 0, false
+	}
+	if !roomHasAnyFlag(room, "train", "rtrain", "training") {
+		ctx.WriteString("이 곳은 수련장이 아닙니다!")
+		return invinceTrainingSpec{}, 0, false
+	}
+	if creatureClass(creature) < model.ClassInvincible {
+		ctx.WriteString("무적 이상만 가능합니다.")
+		return invinceTrainingSpec{}, 0, false
+	}
+
+	training, ok := invinceTrainingForRoom(room)
+	if !ok {
+		ctx.WriteString("이 곳은 수련장이 아닙니다!")
+		return invinceTrainingSpec{}, 0, false
+	}
+	if trainActorHasAnyFlag(player, creature, training.tag) {
+		ctx.WriteString("이미 이 직업의 무적수련을 했습니다.")
+		return invinceTrainingSpec{}, 0, false
+	}
+
+	trainingCount := invinceTrainingCostCount(player, creature)
+	if creatureStat(creature, "experience") < 1000000*trainingCount {
+		ctx.WriteString(fmt.Sprintf("무적수련을 하려면 경험치 %d만이 필요합니다.", 100*trainingCount))
+		return invinceTrainingSpec{}, 0, false
+	}
+	return training, trainingCount, true
+}
+
 func completeInvinceTraining(ctx *Context, world InvinceTrainWorld, playerID model.PlayerID) error {
 	player, creature, err := CurrentInventoryCreature(world, playerID)
 	if err != nil {
@@ -109,13 +117,11 @@ func completeInvinceTraining(ctx *Context, world InvinceTrainWorld, playerID mod
 	if !ok {
 		return fmt.Errorf("invince_train actor %q room %q not found", creature.ID, roomID)
 	}
-	training, ok := invinceTrainingForRoom(room)
-	if !ok {
-		ctx.WriteString("이 곳은 수련장이 아닙니다!")
+	training, trainingCount, allowed := validateInvinceTraining(ctx, player, creature, room)
+	if !allowed {
 		return nil
 	}
 
-	trainingCount := invinceTrainingCostCount(player, creature)
 	experience := creatureStat(creature, "experience") - 1000000*trainingCount
 	if err := world.SetCreatureStat(creature.ID, "experience", experience); err != nil {
 		return err
@@ -154,7 +160,7 @@ func completeInvinceTraining(ctx *Context, world InvinceTrainWorld, playerID mod
 
 func invinceTrainingPrompt(creature model.Creature, trainingCount int) string {
 	if creatureClass(creature) > model.ClassInvincible {
-		return fmt.Sprintf("초인이 무적수련을 하려면 경험치 %d만이 필요합니다.\n무적수련 이후 경험치가 1억이 안되면 무적으로 직업이 바뀝니다.\n무적수련을 하시겠습니까?(예/아니오): ", 200*trainingCount)
+		return fmt.Sprintf("초인이 무적수련을 하려면 경험치 %d만이 필요합니다.\n무적수련 이후 경험치가 1억이 안되면 무적으로 직업이 바뀝니다.\n무적수련을 하시겠습니까?(예/아니오): ", 100*trainingCount)
 	}
 	return fmt.Sprintf("무적수련을 하려면 경험치 %d만이 필요합니다.\n무적수련을 하시겠습니까?(예/아니오): ", 100*trainingCount)
 }
@@ -194,6 +200,15 @@ func invinceTrainingDisplayName(training invinceTrainingSpec) string {
 		return training.aliases[0]
 	}
 	return training.tag
+}
+
+func invinceTrainingForClassIndex(class int) (invinceTrainingSpec, bool) {
+	// C class 1..8 maps onto SASSASSIN..STHIEF (class+99) / invinceTrainingSpecs order.
+	idx := class - model.ClassAssassin
+	if idx < 0 || idx >= len(invinceTrainingSpecs) {
+		return invinceTrainingSpec{}, false
+	}
+	return invinceTrainingSpecs[idx], true
 }
 
 func invinceTrainingForClassName(name string) (invinceTrainingSpec, bool) {

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"os"
 
 	"github.com/0xc0de1ab/muhan/internal/migrate/bundle"
+	"github.com/0xc0de1ab/muhan/internal/persist/jsonstore"
 )
 
 func main() {
@@ -30,11 +32,9 @@ func writeBundle(manifest bundle.Bundle, out string) error {
 		return bundle.EncodeJSON(os.Stdout, manifest)
 	}
 
-	file, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
-	if err != nil {
+	var buf bytes.Buffer
+	if err := bundle.EncodeJSON(&buf, manifest); err != nil {
 		return err
 	}
-	defer file.Close()
-
-	return bundle.EncodeJSON(file, manifest)
+	return jsonstore.WriteBytes(out, buf.Bytes())
 }

@@ -227,7 +227,7 @@ func TestEightHandlerPreAttemptRejectionsDoNotStartCooldown(t *testing.T) {
 	}
 }
 
-func TestEightHandlerWeaponBreakOnSuccessDoesNotStartCooldown(t *testing.T) {
+func TestEightHandlerWeaponBreakOnSuccessStartsCooldown(t *testing.T) {
 	withAttackRolls(t, 1)
 	loaded := formationSkillsWorld(t)
 	sword := loaded.Objects["object:sword"]
@@ -254,8 +254,8 @@ func TestEightHandlerWeaponBreakOnSuccessDoesNotStartCooldown(t *testing.T) {
 	}
 	if remaining, used, err := world.UseCreatureCooldown("creature:alice", eightCooldownKey, time.Now().Unix(), 0); err != nil {
 		t.Fatalf("UseCreatureCooldown() error = %v", err)
-	} else if !used || remaining != 0 {
-		t.Fatalf("cooldown used/remaining = %v/%d, want no cooldown after break-return", used, remaining)
+	} else if used || remaining <= 0 {
+		t.Fatalf("cooldown used/remaining = %v/%d, want cooldown started after break-return", used, remaining)
 	}
 }
 

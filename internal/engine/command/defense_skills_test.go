@@ -424,7 +424,7 @@ func TestShadowChanceMatchesLegacyLevelDeltaFormula(t *testing.T) {
 	}
 }
 
-func TestShadowHandlerWeaponBreakOnSuccessDoesNotStartCooldown(t *testing.T) {
+func TestShadowHandlerWeaponBreakOnSuccessStartsCooldown(t *testing.T) {
 	loaded := shadowWorld(t, model.ClassAssassin, 50, true)
 	blade := loaded.Objects["object:blade"]
 	blade.Properties["shotsCurrent"] = "1"
@@ -445,8 +445,8 @@ func TestShadowHandlerWeaponBreakOnSuccessDoesNotStartCooldown(t *testing.T) {
 	}
 	if remaining, used, err := runtime.UseCreatureCooldown("creature:alice", shadowCooldownKey, time.Now().Unix(), 0); err != nil {
 		t.Fatalf("UseCreatureCooldown() error = %v", err)
-	} else if !used || remaining != 0 {
-		t.Fatalf("cooldown used/remaining = %v/%d, want no cooldown after break-return", used, remaining)
+	} else if used || remaining <= 0 {
+		t.Fatalf("cooldown used/remaining = %v/%d, want cooldown started after break-return", used, remaining)
 	}
 }
 

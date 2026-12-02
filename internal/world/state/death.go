@@ -144,6 +144,10 @@ func (w *World) PlayerDeath(playerID model.PlayerID, attackerID model.CreatureID
 		playerDeathProcessReadyObjectsLocked(w, &creature, playerRoomID, attackerIsPlayer)
 	}
 
+	if creature.Stats == nil {
+		creature.Stats = map[string]int{}
+	}
+
 	// 6. Deduct exp based on legacy player-death formulas.
 	if !attackerIsPlayer || attackerID == creature.ID {
 		experience, _ := stateCreatureIntValue(creature, "experience")
@@ -227,12 +231,12 @@ func (w *World) PlayerDeath(playerID model.PlayerID, attackerID model.CreatureID
 
 	w.recalculateCreatureCombatStatsLocked(&creature)
 
-	// 7. Move the player and creature to room:1008 (or room 1008)
+	// 7. Move the player and creature to room:1008 (or room:01008 / 1008)
 	targetRoomID := model.RoomID("room:1008")
-	if _, exists := w.rooms[targetRoomID]; !exists {
-		if _, exists2 := w.rooms[model.RoomID("1008")]; exists2 {
-			targetRoomID = model.RoomID("1008")
-		}
+	if resolvedID, _, ok := w.resolveRoomLocked("room:01008"); ok {
+		targetRoomID = resolvedID
+	} else if resolvedID, _, ok := w.resolveRoomLocked("room:1008"); ok {
+		targetRoomID = resolvedID
 	}
 
 	player.RoomID = targetRoomID

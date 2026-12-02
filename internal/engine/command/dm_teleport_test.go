@@ -751,4 +751,20 @@ func TestDMTeleport_CaseC_TargetToDestination(t *testing.T) {
 			t.Errorf("expected bob not online message, got %q", output)
 		}
 	})
+
+	t.Run("room number teleport resolves 5-digit padded room ID", func(t *testing.T) {
+		world := setupTestWorld()
+		delete(world.rooms, "room:101")
+		world.rooms["room:00101"] = model.Room{ID: "room:00101"}
+
+		ctx := &Context{ActorID: "player:dm"}
+		handler := NewDMTeleportHandler(world)
+		_, err := handler(ctx, resolvedTeleportCommand("*teleport 101"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if world.movedPlayerID != "player:dm" || world.movedDestRoomID != "room:00101" {
+			t.Fatalf("moved = (%q, %q), want (player:dm, room:00101)", world.movedPlayerID, world.movedDestRoomID)
+		}
+	})
 }

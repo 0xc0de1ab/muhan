@@ -586,6 +586,7 @@ func TestAttackHandlerPlayerTargetDeathClampsHPWithoutMonsterFinalize(t *testing
 	bob.Stats["hpCurrent"] = 3
 	loaded.Creatures[bob.ID] = bob
 	world := state.NewWorld(loaded)
+	world.SetDBRoot(t.TempDir())
 	defer world.Close()
 	dispatcher := attackTestDispatcher(t, world)
 
@@ -601,12 +602,15 @@ func TestAttackHandlerPlayerTargetDeathClampsHPWithoutMonsterFinalize(t *testing
 	if !ok {
 		t.Fatal("dead player creature was removed")
 	}
-	if got, want := bob.Stats["hpCurrent"], 0; got != want {
-		t.Fatalf("bob hp = %d, want %d", got, want)
+	if got, want := bob.RoomID, model.RoomID("room:1008"); got != want {
+		t.Fatalf("bob room = %q, want %q after PlayerDeath", got, want)
+	}
+	if got, want := bob.Stats["hpCurrent"], bob.Stats["hpMax"]; got != want || want <= 0 {
+		t.Fatalf("bob hp = %d/%d, want restored hpMax after PlayerDeath", got, want)
 	}
 	room, _ = world.Room("room:arena")
-	if !containsCreatureID(room.CreatureIDs, "creature:bob") {
-		t.Fatalf("room creatures = %+v, want bob retained", room.CreatureIDs)
+	if containsCreatureID(room.CreatureIDs, "creature:bob") {
+		t.Fatalf("room creatures = %+v, want bob moved out on PlayerDeath", room.CreatureIDs)
 	}
 }
 

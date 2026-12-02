@@ -69,11 +69,13 @@ func TestApplyMagicTeleportOther(t *testing.T) {
 	// Alice (caster)
 	playerA := loaded.Players["player:alice"]
 	playerA.RoomID = "room:source"
+	playerA.Metadata.Tags = append(playerA.Metadata.Tags, "PCHAOS")
 	loaded.Players[playerA.ID] = playerA
 
 	creatureA := loaded.Creatures["creature:alice"]
 	creatureA.RoomID = "room:source"
 	creatureA.Level = 10
+	creatureA.Metadata.Tags = append(creatureA.Metadata.Tags, "PCHAOS")
 	loaded.Creatures[creatureA.ID] = creatureA
 
 	// Bob (target)
@@ -82,6 +84,7 @@ func TestApplyMagicTeleportOther(t *testing.T) {
 		DisplayName: "밥",
 		RoomID:      "room:source",
 		CreatureID:  "creature:bob",
+		Metadata:    model.Metadata{Tags: []string{"PCHAOS"}},
 	})
 	mustAddLookCreature(t, loaded, model.Creature{
 		ID:          "creature:bob",
@@ -90,6 +93,7 @@ func TestApplyMagicTeleportOther(t *testing.T) {
 		RoomID:      "room:source",
 		PlayerID:    "player:bob",
 		Level:       5,
+		Metadata:    model.Metadata{Tags: []string{"PCHAOS"}},
 	})
 
 	world := state.NewWorld(loaded)
@@ -136,11 +140,13 @@ func TestApplyMagicTeleportReadsStatAndPropertyBackedResistMagic(t *testing.T) {
 
 			playerA := loaded.Players["player:alice"]
 			playerA.RoomID = "room:source"
+			playerA.Metadata.Tags = append(playerA.Metadata.Tags, "PCHAOS")
 			loaded.Players[playerA.ID] = playerA
 			creatureA := loaded.Creatures["creature:alice"]
 			creatureA.RoomID = "room:source"
 			creatureA.Level = 10
 			creatureA.Stats = map[string]int{"mpCurrent": 40}
+			creatureA.Metadata.Tags = append(creatureA.Metadata.Tags, "PCHAOS")
 			loaded.Creatures[creatureA.ID] = creatureA
 
 			mustAddLookPlayer(t, loaded, model.Player{
@@ -148,6 +154,7 @@ func TestApplyMagicTeleportReadsStatAndPropertyBackedResistMagic(t *testing.T) {
 				DisplayName: "밥",
 				RoomID:      "room:source",
 				CreatureID:  "creature:bob",
+				Metadata:    model.Metadata{Tags: []string{"PCHAOS"}},
 			})
 			mustAddLookCreature(t, loaded, model.Creature{
 				ID:          "creature:bob",
@@ -158,6 +165,7 @@ func TestApplyMagicTeleportReadsStatAndPropertyBackedResistMagic(t *testing.T) {
 				Level:       5,
 				Stats:       tc.targetStat,
 				Properties:  tc.targetProp,
+				Metadata:    model.Metadata{Tags: []string{"PCHAOS"}},
 			})
 
 			world := state.NewWorld(loaded)
@@ -199,11 +207,13 @@ func TestApplyMagicTeleportResistMagicAllowsStrongCasterLikeLegacy(t *testing.T)
 
 	playerA := loaded.Players["player:alice"]
 	playerA.RoomID = "room:source"
+	playerA.Metadata.Tags = append(playerA.Metadata.Tags, "PCHAOS")
 	loaded.Players[playerA.ID] = playerA
 	creatureA := loaded.Creatures["creature:alice"]
 	creatureA.RoomID = "room:source"
 	creatureA.Level = 80
 	creatureA.Stats = map[string]int{"level": 80, "mpCurrent": 40}
+	creatureA.Metadata.Tags = append(creatureA.Metadata.Tags, "PCHAOS")
 	loaded.Creatures[creatureA.ID] = creatureA
 
 	mustAddLookPlayer(t, loaded, model.Player{
@@ -211,6 +221,7 @@ func TestApplyMagicTeleportResistMagicAllowsStrongCasterLikeLegacy(t *testing.T)
 		DisplayName: "밥",
 		RoomID:      "room:source",
 		CreatureID:  "creature:bob",
+		Metadata:    model.Metadata{Tags: []string{"PCHAOS"}},
 	})
 	mustAddLookCreature(t, loaded, model.Creature{
 		ID:          "creature:bob",
@@ -220,6 +231,7 @@ func TestApplyMagicTeleportResistMagicAllowsStrongCasterLikeLegacy(t *testing.T)
 		PlayerID:    "player:bob",
 		Level:       5,
 		Stats:       map[string]int{"level": 5, "PRMAGI": 1},
+		Metadata:    model.Metadata{Tags: []string{"PCHAOS"}},
 	})
 
 	world := state.NewWorld(loaded)

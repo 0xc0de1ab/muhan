@@ -136,11 +136,11 @@ func NewTellHandler(world PlayerLookup, memory *TellMemory, ignores ...*IgnoreMe
 		actorName := playerDisplayName(world, ctx.ActorID)
 		actorCreature, actorOK := socialActorCreature(world, model.PlayerID(ctx.ActorID))
 		if actorOK && creatureFlagEnabled(actorCreature, "PLECHO", "echo", "legacyEcho") {
-			ctx.WriteString(fmt.Sprintf("당신은 %s에게 \"%s\"라고 이야기합니다.", targetName, message))
+			ctx.WriteString(renderLegacyColorForContext(ctx, fmt.Sprintf("{보당신은 %s에게 \"%s\"라고 이야기합니다.}", targetName, message)))
 		} else {
 			ctx.WriteString(fmt.Sprintf("%s님에게 말을 전달하였습니다.", targetName))
 		}
-		out := fmt.Sprintf("\n%s 당신에게 \"%s\"라고 이야기합니다.", actorSubject(actorName), message)
+		out := renderLegacyColorForContext(ctx, fmt.Sprintf("\n{보%s 당신에게 \"%s\"라고 이야기합니다.}", actorSubject(actorName), message))
 		if string(target.ID) == ctx.SessionID {
 			ctx.WriteString(out)
 		} else if err := send(target.ID, session.Command{Write: out}); err != nil {
@@ -206,11 +206,11 @@ func NewReplyHandler(world PlayerLookup, memory *TellMemory, ignores ...*IgnoreM
 		actorName := playerDisplayName(world, ctx.ActorID)
 		actorCreature, actorOK := socialActorCreature(world, model.PlayerID(ctx.ActorID))
 		if actorOK && creatureFlagEnabled(actorCreature, "PLECHO", "echo", "legacyEcho") {
-			ctx.WriteString(fmt.Sprintf("당신은 %s에게 \"%s\"라고 대답합니다.", targetName, message))
+			ctx.WriteString(renderLegacyColorForContext(ctx, fmt.Sprintf("{보당신은 %s에게 \"%s\"라고 대답합니다.}", targetName, message)))
 		} else {
 			ctx.WriteString(fmt.Sprintf("%s님에게 말을 전하였습니다.", targetName))
 		}
-		out := fmt.Sprintf("\n%s 당신에게 \"%s\"라고 대답합니다.", actorSubject(actorName), message)
+		out := renderLegacyColorForContext(ctx, fmt.Sprintf("\n{보%s 당신에게 \"%s\"라고 대답합니다.}", actorSubject(actorName), message))
 		if string(target.ID) == ctx.SessionID {
 			ctx.WriteString(out)
 		} else if err := send(target.ID, session.Command{Write: out}); err != nil {
@@ -253,11 +253,12 @@ func NewSayHandler(world PlayerLookup) enginecmd.Handler {
 		speakerRoom := playerRoomID(world, speaker)
 		speakerName := playerDisplayName(world, ctx.ActorID)
 		if actorOK && creatureFlagEnabled(actorCreature, "PLECHO", "echo", "legacyEcho") {
-			ctx.WriteString(fmt.Sprintf("당신은 \"%s\"라고 말합니다.", message))
+			ctx.WriteString(renderLegacyColorForContext(ctx, fmt.Sprintf("{흰당신은 \"%s\"라고 말합니다.}", message)))
 		} else {
 			ctx.WriteString("예. 좋습니다.")
 		}
 
+		sayOut := renderLegacyColorForContext(ctx, fmt.Sprintf("\n{흰%s \"%s\"라고 말합니다.}", actorSubject(speakerName), message))
 		for _, target := range active() {
 			if string(target.ID) == ctx.SessionID || target.ActorID == "" {
 				continue
@@ -265,7 +266,7 @@ func NewSayHandler(world PlayerLookup) enginecmd.Handler {
 			if speakerRoom != "" && playerRoomID(world, model.PlayerID(target.ActorID)) != speakerRoom {
 				continue
 			}
-			if err := send(target.ID, session.Command{Write: fmt.Sprintf("\n%s \"%s\"라고 말합니다.", actorSubject(speakerName), message)}); err != nil {
+			if err := send(target.ID, session.Command{Write: sayOut}); err != nil {
 				return enginecmd.StatusDefault, err
 			}
 		}

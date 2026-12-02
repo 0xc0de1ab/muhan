@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/0xc0de1ab/muhan/internal/krtext"
 	"github.com/0xc0de1ab/muhan/internal/persist/cbin"
+	"github.com/0xc0de1ab/muhan/internal/persist/jsonstore"
 	"github.com/0xc0de1ab/muhan/internal/persist/legacykr"
 )
 
@@ -136,19 +138,14 @@ func BuildManifest(root string, generatedAt time.Time) (Manifest, error) {
 }
 
 func writeManifest(manifest Manifest, out string) error {
-	var w io.Writer = os.Stdout
-	var file *os.File
-	if out != "" {
-		var err error
-		file, err = os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
-		if err != nil {
-			return err
-		}
-		defer file.Close()
-		w = file
+	if out == "" {
+		return encodeManifest(os.Stdout, manifest)
 	}
-
-	return encodeManifest(w, manifest)
+	var buf bytes.Buffer
+	if err := encodeManifest(&buf, manifest); err != nil {
+		return err
+	}
+	return jsonstore.WriteBytes(out, buf.Bytes())
 }
 
 func encodeManifest(w io.Writer, manifest Manifest) error {

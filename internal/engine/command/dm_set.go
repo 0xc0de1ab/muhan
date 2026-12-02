@@ -400,6 +400,9 @@ func dmSetRom(ctx *Context, resolved ResolvedCommand, world DMSetWorld, creature
 		return StatusDefault, nil
 	}
 
+	if option == "" {
+		return StatusDefault, nil
+	}
 	switch strings.ToLower(option[:1]) {
 	case "t":
 		err := world.UpdateRoomProperty(roomID, "traffic", strconv.Itoa(val))
@@ -512,6 +515,9 @@ func dmSetCrt(ctx *Context, resolved ResolvedCommand, world DMSetWorld, creature
 	}
 
 	stat := strings.ToLower(dmSetArg(resolved, 2))
+	if stat == "" {
+		return StatusDefault, nil
+	}
 	val := dmSetValueAt(resolved, 2)
 
 	switch stat[0] {
@@ -841,6 +847,9 @@ func dmSetObj(ctx *Context, resolved ResolvedCommand, world DMSetWorld, creature
 	option := dmSetArg(resolved, optionIndex)
 	val := dmSetValueAt(resolved, valueIndex)
 	optionLower := strings.ToLower(option)
+	if optionLower == "" {
+		return StatusDefault, nil
+	}
 
 	switch optionLower[:1] {
 	case "a":
@@ -1149,9 +1158,13 @@ func objectFlagContainerPropertyValuesWithoutFlag(obj model.ObjectInstance, flag
 }
 
 func isAllowedDMName(name string) bool {
-	names := []string{"무한", "미지", "미르", "클론", "", "̽ý", "Ŭ", "Muhan", "muhan"}
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return false
+	}
+	names := []string{"무한", "미지", "미르", "클론", "이시스", "Muhan", "muhan"}
 	for _, n := range names {
-		if strings.EqualFold(name, n) {
+		if strings.EqualFold(trimmed, n) {
 			return true
 		}
 	}

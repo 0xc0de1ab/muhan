@@ -206,3 +206,100 @@ check:
 	waitDone(t, done)
 	_ = client.Close()
 }
+
+func TestSessionConcurrentThrottleAndCommandWritesNoRace(t *testing.T) {
+	rl := newRateLimiter(1, 1, time.Second)
+	client, _, events, commands, done := startTestSessionWithOpts(t, WithRateLimiter(rl))
+
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		buf := make([]byte, 256)
+		for {
+			if _, err := client.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+
+	writeErr := make(chan error, 1)
+	go func() {
+		for i := 0; i < 10; i++ {
+			if _, err := client.Write([]byte("봐\n")); err != nil {
+				writeErr <- err
+				return
+			}
+		}
+		writeErr <- nil
+	}()
+
+	for i := 0; i < 10; i++ {
+		commands <- Command{Write: "출력\n"}
+	}
+
+	if err := <-writeErr; err != nil {
+		t.Fatal(err)
+	}
+	ev := recvEvent(t, events)
+	if ev.Kind != EventLine || ev.Line != "봐" {
+		t.Fatalf("first event = %#v, want line 봐", ev)
+	}
+
+	close(commands)
+	waitDone(t, done)
+	_ = client.Close()
+	<-readDone
+}
+
+func TestSessionInsertsNewlineBeforePromptWhenWriteLacksTrailingNewline(t *testing.T) {
+	client, _, _, commands, done := startTestSession(t)
+
+	commands <- Command{Write: "용의 울음소리가 들립니다.", Prompt: "> "}
+	commands <- Command{Write: "문이 잠겨 있습니다.\n", Prompt: "> "}
+	commands <- Command{Write: "\x1b[0;32m안내\x1b[0;37m", Prompt: "> "}
+	commands <- Command{Write: "완료\n\x1b[0;37m", Prompt: "> "}
+
+	want := "용의 울음소리가 들립니다.\r\n> 문이 잠겨 있습니다.\r\n> \x1b[0;32m안내\x1b[0;37m\r\n> 완료\r\n\x1b[0;37m> "
+	_ = client.SetReadDeadline(time.Now().Add(time.Second))
+	var got strings.Builder
+	buf := make([]byte, 256)
+	for got.Len() < len(want) {
+		n, err := client.Read(buf)
+		if err != nil {
+			t.Fatalf("Read() error = %v (got %q)", err, got.String())
+		}
+		got.Write(buf[:n])
+	}
+	if got.String() != want {
+		t.Fatalf("output = %q, want %q", got.String(), want)
+	}
+
+	close(commands)
+	waitDone(t, done)
+}
+
+func TestSessionSeparatesAsyncWriteFromPromptAndReemitsPrompt(t *testing.T) {
+	client, _, _, commands, done := startTestSession(t)
+
+	commands <- Command{Write: "당신은 광장에 있습니다.\n", Prompt: "> "}
+	commands <- Command{Write: "건달이 17냥을 줍습니다."}
+	commands <- Command{Write: "\n한별이 안약을 샀습니다."}
+
+	want := "당신은 광장에 있습니다.\r\n> \r\n건달이 17냥을 줍습니다.\r\n> \r\n한별이 안약을 샀습니다.\r\n> "
+	_ = client.SetReadDeadline(time.Now().Add(time.Second))
+	var got strings.Builder
+	buf := make([]byte, 256)
+	for got.Len() < len(want) {
+		n, err := client.Read(buf)
+		if err != nil {
+			t.Fatalf("Read() error = %v (got %q)", err, got.String())
+		}
+		got.Write(buf[:n])
+	}
+	if got.String() != want {
+		t.Fatalf("output = %q, want %q", got.String(), want)
+	}
+
+	close(commands)
+	waitDone(t, done)
+}

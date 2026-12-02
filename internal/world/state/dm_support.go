@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,19 +56,16 @@ func (w *World) ResaveRoomWithOptions(roomID model.RoomID, permOnly bool) error 
 		return fmt.Errorf("resave room: world state is nil")
 	}
 	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
-
 	room, ok := w.rooms[roomID]
 	if !ok {
+		w.rUnlockDomains(true, true, true, true, true, true, true)
 		return nil
 	}
-
-	if w.dbRoot == "" {
+	dbRoot := w.dbRoot
+	if dbRoot == "" {
+		w.rUnlockDomains(true, true, true, true, true, true, true)
 		return fmt.Errorf("resave room %s: dbRoot is not set", roomID)
 	}
-
-	dir := filepath.Join(w.dbRoot, "rooms", "json")
-	path := filepath.Join(dir, legacyRoomJSONFileName(roomID))
 
 	var floorObjectIDs []model.ObjectInstanceID
 	if room.Objects.ObjectIDs != nil {
@@ -99,7 +97,7 @@ func (w *World) ResaveRoomWithOptions(roomID model.RoomID, permOnly bool) error 
 		if !ok {
 			return
 		}
-		objects = append(objects, obj)
+		objects = append(objects, cloneObject(obj))
 		for _, childID := range obj.Contents.ObjectIDs {
 			gather(childID)
 		}
@@ -115,9 +113,20 @@ func (w *World) ResaveRoomWithOptions(roomID model.RoomID, permOnly bool) error 
 		Properties:     maps.Clone(room.Properties),
 		Objects:        objects,
 	}
+	w.rUnlockDomains(true, true, true, true, true, true, true)
+
+	fileName, err := legacyRoomJSONFileName(roomID)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(dbRoot, "rooms", "json")
+	path := filepath.Join(dir, fileName)
 
 	if err := jsonstore.WriteJSON(path, saved); err != nil {
 		return fmt.Errorf("write room json file %q: %w", path, err)
+	}
+	if stem, err := safeSidecarStem("room object", strings.TrimPrefix(string(roomID), "room:")); err == nil && stem != "" {
+		_ = os.Remove(filepath.Join(dbRoot, "room", "json", stem+".objects.json"))
 	}
 
 	return nil
@@ -163,19 +172,25 @@ func (w *World) ReloadRoom(roomID model.RoomID) error {
 	if w == nil {
 		return fmt.Errorf("reload room: world state is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
-
-	oldRoom, loaded := w.rooms[roomID]
+	w.rLockDomains(true, true, true, true, true, true, true)
+	_, loaded := w.rooms[roomID]
+	dbRoot := w.dbRoot
+	w.rUnlockDomains(true, true, true, true, true, true, true)
 	if !loaded {
 		return nil
 	}
-
-	if w.dbRoot == "" {
+	if dbRoot == "" {
 		return fmt.Errorf("reload room %s: dbRoot is not set", roomID)
 	}
 
-	path := legacyRoomDataPath(w.dbRoot, roomID)
+	path, err := legacyRoomDataPath(dbRoot, roomID)
+	if err != nil {
+		return err
+	}
+	jsonName, err := legacyRoomJSONFileName(roomID)
+	if err != nil {
+		return err
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("read room file %q: %w", path, err)
@@ -186,41 +201,96 @@ func (w *World) ReloadRoom(roomID model.RoomID) error {
 		return fmt.Errorf("map room bundle %q: %w", path, err)
 	}
 
-	jsonDir := filepath.Join(w.dbRoot, "rooms", "json")
-	jsonPath := filepath.Join(jsonDir, legacyRoomJSONFileName(roomID))
+	var saved SavedRoomState
+	hasSaved := false
+	jsonPath := filepath.Join(dbRoot, "rooms", "json", jsonName)
 	if jsonData, err := os.ReadFile(jsonPath); err == nil {
-		var saved SavedRoomState
 		if err := json.Unmarshal(jsonData, &saved); err == nil {
-			bundle.Room.Objects.ObjectIDs = saved.FloorObjectIDs
-			if len(saved.Properties) > 0 {
-				if bundle.Room.Properties == nil {
-					bundle.Room.Properties = make(map[string]string, len(saved.Properties))
-				}
-				for key, value := range saved.Properties {
-					bundle.Room.Properties[key] = value
-				}
+			hasSaved = true
+		}
+	}
+
+	w.lockDomains(true, true, true, true, true, true, true)
+	defer w.unlockDomains(true, true, true, true, true, true, true)
+
+	oldRoom, loaded := w.rooms[roomID]
+	if !loaded {
+		return nil
+	}
+
+	if hasSaved {
+		bundle.Room.Objects.ObjectIDs = saved.FloorObjectIDs
+		if len(saved.Properties) > 0 {
+			if bundle.Room.Properties == nil {
+				bundle.Room.Properties = make(map[string]string, len(saved.Properties))
 			}
-			for _, obj := range saved.Objects {
-				w.objects[obj.ID] = obj
+			for key, value := range saved.Properties {
+				bundle.Room.Properties[key] = value
 			}
 		}
 	}
 
 	bundle.Room.PlayerIDs = append([]model.PlayerID(nil), oldRoom.PlayerIDs...)
-	if len(bundle.Room.CreatureIDs) == 0 {
+	replaceCreatures := len(bundle.Room.CreatureIDs) > 0 || len(bundle.Creatures) > 0
+	if !replaceCreatures {
 		bundle.Room.CreatureIDs = append([]model.CreatureID(nil), oldRoom.CreatureIDs...)
+	} else {
+		keptCreatures := make(map[model.CreatureID]struct{}, len(bundle.Room.CreatureIDs))
+		for _, id := range bundle.Room.CreatureIDs {
+			keptCreatures[id] = struct{}{}
+		}
+		seenObjs := make(map[model.ObjectInstanceID]struct{})
+		for _, oldCID := range oldRoom.CreatureIDs {
+			if _, kept := keptCreatures[oldCID]; kept {
+				continue
+			}
+			if crt, exists := w.creatures[oldCID]; exists && crt.Kind != model.CreatureKindPlayer && crt.PlayerID.IsZero() {
+				for _, oID := range append([]model.ObjectInstanceID(nil), crt.Inventory.ObjectIDs...) {
+					w.deleteObjectTreeLocked(oID, seenObjs)
+				}
+				for _, oID := range crt.Equipment {
+					w.deleteObjectTreeLocked(oID, seenObjs)
+				}
+				delete(w.creatures, oldCID)
+				delete(w.monsterDamage, oldCID)
+				delete(w.cooldowns, oldCID)
+				delete(w.enemies, oldCID)
+				delete(w.lightTimers, oldCID)
+				delete(w.effectExpirations, oldCID)
+			}
+		}
 	}
 	if len(bundle.Room.Objects.ObjectIDs) == 0 {
 		bundle.Room.Objects = cloneObjectRefList(oldRoom.Objects)
+	} else {
+		keptObjs := make(map[model.ObjectInstanceID]struct{}, len(bundle.Room.Objects.ObjectIDs))
+		for _, id := range bundle.Room.Objects.ObjectIDs {
+			keptObjs[id] = struct{}{}
+		}
+		seenObjs := make(map[model.ObjectInstanceID]struct{})
+		for _, oldOID := range oldRoom.Objects.ObjectIDs {
+			if _, kept := keptObjs[oldOID]; !kept {
+				w.deleteObjectTreeLocked(oldOID, seenObjs)
+			}
+		}
+	}
+
+	if hasSaved {
+		for _, obj := range saved.Objects {
+			if existing, exists := w.objects[obj.ID]; exists && !objectLocationEqual(existing.Location, obj.Location) {
+				w.removeObjectFromHolderLocked(obj.ID, existing.Location)
+			}
+			w.objects[obj.ID] = cloneObject(obj)
+		}
 	}
 
 	w.rooms[bundle.Room.ID] = bundle.Room
 	for _, cr := range bundle.Creatures {
-		w.creatures[cr.ID] = cr
+		w.creatures[cr.ID] = cloneCreature(cr)
 	}
 	for _, obj := range bundle.Objects {
 		if _, ok := w.objects[obj.ID]; !ok {
-			w.objects[obj.ID] = obj
+			w.objects[obj.ID] = cloneObject(obj)
 		}
 	}
 
@@ -231,18 +301,25 @@ func (w *World) LoadRoom(roomID model.RoomID) error {
 	if w == nil {
 		return fmt.Errorf("load room: world state is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
-
-	if _, ok := w.rooms[roomID]; ok {
+	w.rLockDomains(true, true, true, true, true, true, true)
+	_, loaded := w.rooms[roomID]
+	dbRoot := w.dbRoot
+	w.rUnlockDomains(true, true, true, true, true, true, true)
+	if loaded {
 		return nil
 	}
-
-	if w.dbRoot == "" {
+	if dbRoot == "" {
 		return fmt.Errorf("load room %s: dbRoot is not set", roomID)
 	}
 
-	path := legacyRoomDataPath(w.dbRoot, roomID)
+	path, err := legacyRoomDataPath(dbRoot, roomID)
+	if err != nil {
+		return err
+	}
+	jsonName, err := legacyRoomJSONFileName(roomID)
+	if err != nil {
+		return err
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("read room file %q: %w", path, err)
@@ -253,55 +330,74 @@ func (w *World) LoadRoom(roomID model.RoomID) error {
 		return fmt.Errorf("map room bundle %q: %w", path, err)
 	}
 
-	jsonDir := filepath.Join(w.dbRoot, "rooms", "json")
-	jsonPath := filepath.Join(jsonDir, legacyRoomJSONFileName(roomID))
+	var saved SavedRoomState
+	hasSaved := false
+	jsonPath := filepath.Join(dbRoot, "rooms", "json", jsonName)
 	if jsonData, err := os.ReadFile(jsonPath); err == nil {
-		var saved SavedRoomState
 		if err := json.Unmarshal(jsonData, &saved); err == nil {
-			bundle.Room.Objects.ObjectIDs = saved.FloorObjectIDs
-			if len(saved.Properties) > 0 {
-				if bundle.Room.Properties == nil {
-					bundle.Room.Properties = make(map[string]string, len(saved.Properties))
-				}
-				for key, value := range saved.Properties {
-					bundle.Room.Properties[key] = value
-				}
+			hasSaved = true
+		}
+	}
+
+	w.lockDomains(true, true, true, true, true, true, true)
+	defer w.unlockDomains(true, true, true, true, true, true, true)
+
+	if _, ok := w.rooms[roomID]; ok {
+		return nil
+	}
+	if hasSaved {
+		bundle.Room.Objects.ObjectIDs = saved.FloorObjectIDs
+		if len(saved.Properties) > 0 {
+			if bundle.Room.Properties == nil {
+				bundle.Room.Properties = make(map[string]string, len(saved.Properties))
 			}
-			for _, obj := range saved.Objects {
-				w.objects[obj.ID] = obj
+			for key, value := range saved.Properties {
+				bundle.Room.Properties[key] = value
 			}
+		}
+		for _, obj := range saved.Objects {
+			if existing, exists := w.objects[obj.ID]; exists && !objectLocationEqual(existing.Location, obj.Location) {
+				w.removeObjectFromHolderLocked(obj.ID, existing.Location)
+			}
+			w.objects[obj.ID] = cloneObject(obj)
 		}
 	}
 
 	w.rooms[bundle.Room.ID] = bundle.Room
 	for _, cr := range bundle.Creatures {
-		w.creatures[cr.ID] = cr
+		w.creatures[cr.ID] = cloneCreature(cr)
 	}
 	for _, obj := range bundle.Objects {
 		if _, ok := w.objects[obj.ID]; !ok {
-			w.objects[obj.ID] = obj
+			w.objects[obj.ID] = cloneObject(obj)
 		}
 	}
 
 	return nil
 }
 
-func legacyRoomDataPath(root string, roomID model.RoomID) string {
+func legacyRoomDataPath(root string, roomID model.RoomID) (string, error) {
 	numericPart := strings.TrimPrefix(string(roomID), "room:")
-	num, err := strconv.Atoi(numericPart)
-	if err != nil {
-		return filepath.Join(root, "rooms", "r"+numericPart)
+	if num, err := strconv.Atoi(numericPart); err == nil && num >= 0 {
+		return filepath.Join(root, "rooms", fmt.Sprintf("r%02d", num/1000), fmt.Sprintf("r%05d", num)), nil
 	}
-	return filepath.Join(root, "rooms", fmt.Sprintf("r%02d", num/1000), fmt.Sprintf("r%05d", num))
+	stem, err := safeSidecarStem("room", numericPart)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, "rooms", "r"+stem), nil
 }
 
-func legacyRoomJSONFileName(roomID model.RoomID) string {
+func legacyRoomJSONFileName(roomID model.RoomID) (string, error) {
 	numericPart := strings.TrimPrefix(string(roomID), "room:")
-	num, err := strconv.Atoi(numericPart)
-	if err != nil {
-		return "r" + numericPart + ".json"
+	if num, err := strconv.Atoi(numericPart); err == nil && num >= 0 {
+		return fmt.Sprintf("r%05d.json", num), nil
 	}
-	return fmt.Sprintf("r%05d.json", num)
+	stem, err := safeSidecarStem("room", numericPart)
+	if err != nil {
+		return "", err
+	}
+	return "r" + stem + ".json", nil
 }
 
 func (w *World) CreateObjectFromPrototype(protoID model.PrototypeID, creatureID model.CreatureID) (model.ObjectInstanceID, error) {
@@ -1219,12 +1315,28 @@ func (w *World) IsBeingSpiedOn(targetPlayerID model.PlayerID) (model.PlayerID, b
 	return "", false
 }
 
+func (w *World) logDir() string {
+	if w != nil {
+		if root := strings.TrimSpace(w.DBRoot()); root != "" {
+			return filepath.Join(root, "log")
+		}
+	}
+	return "log"
+}
+
+func (w *World) logDirLocked() string {
+	if w != nil && strings.TrimSpace(w.dbRoot) != "" {
+		return filepath.Join(w.dbRoot, "log")
+	}
+	return "log"
+}
+
 func (w *World) ReadLogFile(name string) (string, error) {
 	name, err := safeLogFileName(name)
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join("log", name)
+	path := filepath.Join(w.logDir(), name)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
@@ -1244,7 +1356,7 @@ func (w *World) DeleteLogFile(name string) error {
 	if err != nil {
 		return err
 	}
-	path := filepath.Join("log", name)
+	path := filepath.Join(w.logDir(), name)
 	return os.Remove(path)
 }
 
@@ -1337,7 +1449,10 @@ func writeLegacyEmptyRoomFile(root string, roomID model.RoomID, displayName stri
 		return fmt.Errorf("create room %s: legacy room number out of int16 range", roomID)
 	}
 
-	path := legacyRoomDataPath(root, roomID)
+	path, err := legacyRoomDataPath(root, roomID)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0770); err != nil {
 		return fmt.Errorf("create room directory %q: %w", filepath.Dir(path), err)
 	}
@@ -2649,12 +2764,12 @@ func (w *World) SetRoomName(roomID model.RoomID, name string) error {
 	}
 	w.lockDomains(true, true, true, true, true, true, true)
 	defer w.unlockDomains(true, true, true, true, true, true, true)
-	room, ok := w.rooms[roomID]
+	resolvedID, room, ok := w.resolveRoomLocked(roomID)
 	if !ok {
 		return fmt.Errorf("room %s not found", roomID)
 	}
 	room.DisplayName = name
-	w.rooms[roomID] = room
+	w.rooms[resolvedID] = room
 	return nil
 }
 
@@ -2664,10 +2779,14 @@ func (w *World) RoomPlayers(roomID model.RoomID) []model.Player {
 	}
 	w.rLockDomains(true, true, true, true, true, true, true)
 	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	targetID := roomID
+	if resolvedID, _, ok := w.resolveRoomLocked(roomID); ok {
+		targetID = resolvedID
+	}
 	var list []model.Player
 	for _, player := range w.players {
-		if player.RoomID == roomID {
-			list = append(list, player)
+		if player.RoomID == targetID {
+			list = append(list, clonePlayer(player))
 		}
 	}
 	return list
@@ -2681,7 +2800,7 @@ func (w *World) Players() []model.Player {
 	defer w.rUnlockDomains(true, true, true, true, true, true, true)
 	var list []model.Player
 	for _, player := range w.players {
-		list = append(list, player)
+		list = append(list, clonePlayer(player))
 	}
 	return list
 }
@@ -2770,6 +2889,13 @@ func (w *World) DustPlayer(playerID model.PlayerID) error {
 		w.rooms[room.ID] = room
 	}
 	if hasCreature {
+		seenObjs := make(map[model.ObjectInstanceID]struct{})
+		for _, oID := range append([]model.ObjectInstanceID(nil), creature.Inventory.ObjectIDs...) {
+			w.deleteObjectTreeLocked(oID, seenObjs)
+		}
+		for _, oID := range creature.Equipment {
+			w.deleteObjectTreeLocked(oID, seenObjs)
+		}
 		w.pruneCharmReferencesLocked(creature)
 	}
 	if w.cooldowns != nil {
@@ -2781,6 +2907,46 @@ func (w *World) DustPlayer(playerID model.PlayerID) error {
 	if w.enemies != nil {
 		delete(w.enemies, player.CreatureID)
 	}
+	if w.lightTimers != nil {
+		delete(w.lightTimers, player.CreatureID)
+	}
+	if w.effectExpirations != nil {
+		delete(w.effectExpirations, player.CreatureID)
+	}
+	if w.spies != nil {
+		delete(w.spies, playerID)
+		for watcherID, targetID := range w.spies {
+			if targetID == playerID {
+				delete(w.spies, watcherID)
+			}
+		}
+	}
+	seenBankObjs := make(map[model.ObjectInstanceID]struct{})
+	for _, bankID := range []model.BankID{
+		model.BankID("bank:player:" + string(playerID)),
+		model.BankID("bank:player:" + statePlayerBankOwnerName(player, playerID)),
+		model.BankID("bank:player:" + strings.TrimPrefix(string(playerID), "player:")),
+	} {
+		bank, exists := w.banks[bankID]
+		if !exists {
+			continue
+		}
+		if !bank.OwnerPlayerID.IsZero() && bank.OwnerPlayerID != playerID {
+			continue
+		}
+		for _, oID := range append([]model.ObjectInstanceID(nil), bank.Objects.ObjectIDs...) {
+			w.deleteObjectTreeLocked(oID, seenBankObjs)
+		}
+		delete(w.banks, bankID)
+		w.dirtyMu.Lock()
+		delete(w.bankDirty, bankID)
+		delete(w.bankDirtySeq, bankID)
+		w.dirtyMu.Unlock()
+	}
+	w.dirtyMu.Lock()
+	delete(w.playerDirty, playerID)
+	delete(w.playerDirtySeq, playerID)
+	w.dirtyMu.Unlock()
 	delete(w.players, playerID)
 	if !player.CreatureID.IsZero() {
 		delete(w.creatures, player.CreatureID)
@@ -2815,15 +2981,21 @@ func (w *World) AddEnemy(attacker, defender model.CreatureID) (bool, error) {
 }
 
 func (w *World) CreatureEnemies(creatureID model.CreatureID) ([]string, error) {
+	if w == nil {
+		return nil, fmt.Errorf("creature enemies: world state is nil")
+	}
 	w.rLockDomains(true, true, true, true, true, true, true)
 	defer w.rUnlockDomains(true, true, true, true, true, true, true)
 	if w.enemies == nil {
 		return nil, nil
 	}
-	return w.enemies[creatureID], nil
+	return slices.Clone(w.enemies[creatureID]), nil
 }
 
 func (w *World) RemoveEnemy(creatureID model.CreatureID, enemyName string) error {
+	if w == nil {
+		return nil
+	}
 	w.lockDomains(true, true, true, true, true, true, true)
 	defer w.unlockDomains(true, true, true, true, true, true, true)
 	if w.enemies == nil {
@@ -2832,7 +3004,8 @@ func (w *World) RemoveEnemy(creatureID model.CreatureID, enemyName string) error
 	list := w.enemies[creatureID]
 	for i, name := range list {
 		if name == enemyName {
-			w.enemies[creatureID] = append(list[:i], list[i+1:]...)
+			next := slices.Clone(list)
+			w.enemies[creatureID] = append(next[:i], next[i+1:]...)
 			break
 		}
 	}
@@ -2840,6 +3013,9 @@ func (w *World) RemoveEnemy(creatureID model.CreatureID, enemyName string) error
 }
 
 func (w *World) ClearCreatureEnemies(creatureID model.CreatureID) error {
+	if w == nil {
+		return nil
+	}
 	w.lockDomains(true, true, true, true, true, true, true)
 	defer w.unlockDomains(true, true, true, true, true, true, true)
 	if w.enemies != nil {
@@ -2849,6 +3025,9 @@ func (w *World) ClearCreatureEnemies(creatureID model.CreatureID) error {
 }
 
 func (w *World) RemoveCreature(creatureID model.CreatureID) error {
+	if w == nil {
+		return nil
+	}
 	w.lockDomains(true, true, true, true, true, true, true)
 	defer w.unlockDomains(true, true, true, true, true, true, true)
 	creature, ok := w.creatures[creatureID]
@@ -2861,6 +3040,13 @@ func (w *World) RemoveCreature(creatureID model.CreatureID) error {
 			w.rooms[room.ID] = room
 		}
 	}
+	seenObjs := make(map[model.ObjectInstanceID]struct{})
+	for _, oID := range append([]model.ObjectInstanceID(nil), creature.Inventory.ObjectIDs...) {
+		w.deleteObjectTreeLocked(oID, seenObjs)
+	}
+	for _, oID := range creature.Equipment {
+		w.deleteObjectTreeLocked(oID, seenObjs)
+	}
 	w.pruneCharmReferencesLocked(creature)
 	delete(w.creatures, creatureID)
 	if w.cooldowns != nil {
@@ -2871,6 +3057,12 @@ func (w *World) RemoveCreature(creatureID model.CreatureID) error {
 	}
 	if w.enemies != nil {
 		delete(w.enemies, creatureID)
+	}
+	if w.lightTimers != nil {
+		delete(w.lightTimers, creatureID)
+	}
+	if w.effectExpirations != nil {
+		delete(w.effectExpirations, creatureID)
 	}
 	return nil
 }
@@ -3011,7 +3203,13 @@ func (w *World) LoadBank(bankID model.BankID) (model.BankSaveBundle, bool, error
 	if w == nil {
 		return model.BankSaveBundle{}, false, fmt.Errorf("load bank: world is nil")
 	}
+	w.rLockDomains(true, true, true, true, true, true, true)
 	dbRoot := w.dbRoot
+	ownerName := ""
+	if bank, ok := w.banks[bankID]; ok {
+		ownerName = bank.OwnerName
+	}
+	w.rUnlockDomains(true, true, true, true, true, true, true)
 	if dbRoot == "" {
 		return model.BankSaveBundle{}, false, fmt.Errorf("load bank: dbRoot not set")
 	}
@@ -3023,18 +3221,32 @@ func (w *World) LoadBank(bankID model.BankID) (model.BankSaveBundle, bool, error
 	} else {
 		name = string(bankID)
 	}
-	name, err := safeSidecarStem("bank", name)
+	stem, err := safeSidecarStem("bank", name)
 	if err != nil {
 		return model.BankSaveBundle{}, false, err
 	}
 
-	path := filepath.Join(dbRoot, "player", "bank", "json", name+".json")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return model.BankSaveBundle{}, false, nil
+	candidates := []string{stem}
+	if ownerName != "" && ownerName != stem {
+		if alt, altErr := safeSidecarStem("bank", ownerName); altErr == nil && alt != "" {
+			candidates = append(candidates, alt)
 		}
-		return model.BankSaveBundle{}, false, err
+	}
+
+	var data []byte
+	for _, candidate := range candidates {
+		path := filepath.Join(dbRoot, "player", "bank", "json", candidate+".json")
+		readData, readErr := os.ReadFile(path)
+		if readErr == nil {
+			data = readData
+			break
+		}
+		if !os.IsNotExist(readErr) {
+			return model.BankSaveBundle{}, false, readErr
+		}
+	}
+	if data == nil {
+		return model.BankSaveBundle{}, false, nil
 	}
 
 	var bundle model.BankSaveBundle
@@ -3057,9 +3269,14 @@ func (w *World) MergeBankSave(bundle model.BankSaveBundle) error {
 	w.lockDomains(true, true, true, true, true, true, true)
 	defer w.unlockDomains(true, true, true, true, true, true, true)
 
-	w.banks[bundle.BankAccount.ID] = bundle.BankAccount
+	w.banks[bundle.BankAccount.ID] = cloneBankAccount(bundle.BankAccount)
 	for _, obj := range bundle.Objects {
-		w.objects[obj.ID] = obj
+		if existing, exists := w.objects[obj.ID]; exists && !objectLocationEqual(existing.Location, obj.Location) {
+			w.removeObjectFromHolderLocked(obj.ID, existing.Location)
+		}
+		cloned := cloneObject(obj)
+		w.objects[obj.ID] = cloned
+		w.addObjectToHolderLocked(obj.ID, cloned.Location)
 	}
 	return nil
 }

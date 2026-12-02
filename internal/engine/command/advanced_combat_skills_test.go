@@ -422,7 +422,7 @@ func TestTaguChanceMatchesLegacyLevelDeltaFormula(t *testing.T) {
 	}
 }
 
-func TestTaguHandlerWeaponBreakOnSuccessDoesNotStartCooldown(t *testing.T) {
+func TestTaguHandlerWeaponBreakOnSuccessStartsCooldown(t *testing.T) {
 	withAttackRolls(t, 1)
 	loaded := advancedCombatWorld(t)
 	proto := loaded.ObjectPrototypes["prototype:staff"]
@@ -445,8 +445,8 @@ func TestTaguHandlerWeaponBreakOnSuccessDoesNotStartCooldown(t *testing.T) {
 	}
 	if remaining, used, err := world.UseCreatureCooldown("creature:alice", taguCooldownKey, time.Now().Unix(), 0); err != nil {
 		t.Fatalf("UseCreatureCooldown() error = %v", err)
-	} else if !used || remaining != 0 {
-		t.Fatalf("cooldown used/remaining = %v/%d, want no cooldown after break-return", used, remaining)
+	} else if used || remaining <= 0 {
+		t.Fatalf("cooldown used/remaining = %v/%d, want cooldown started after break-return", used, remaining)
 	}
 }
 

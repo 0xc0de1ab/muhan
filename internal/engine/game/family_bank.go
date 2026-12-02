@@ -3,6 +3,7 @@ package game
 import (
 	"fmt"
 	"log"
+	"math"
 	"strconv"
 	"strings"
 
@@ -317,6 +318,10 @@ func NewFamilyWithdrawHandler(world FamilyBankWorld) enginecmd.Handler {
 		amountInUnits := parseFamilyBankLegacyAtol(numStr)
 		if amountInUnits < 1 {
 			ctx.WriteString("돈의 단위는 음수가 될수 없습니다.")
+			return enginecmd.StatusDefault, nil
+		}
+		if amountInUnits > math.MaxInt/familyBankGoldUnit {
+			ctx.WriteString("패거리 금고에 그만큼의 돈이 없습니다.")
 			return enginecmd.StatusDefault, nil
 		}
 
@@ -1020,30 +1025,19 @@ func parseFamilyBankMoneyAmount(text string) (amount int, all bool, ok bool) {
 		return 0, false, false
 	}
 	amount = parseFamilyBankLegacyAtol(text)
+	if multiplier > 1 {
+		if amount > math.MaxInt/multiplier {
+			return math.MaxInt, false, true
+		}
+		if amount < -math.MaxInt/multiplier {
+			return -math.MaxInt, false, true
+		}
+	}
 	return amount * multiplier, false, true
 }
 
 func parseFamilyBankLegacyAtol(text string) int {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return 0
-	}
-	sign := 1
-	switch text[0] {
-	case '-':
-		sign = -1
-		text = text[1:]
-	case '+':
-		text = text[1:]
-	}
-	value := 0
-	for _, r := range text {
-		if r < '0' || r > '9' {
-			break
-		}
-		value = value*10 + int(r-'0')
-	}
-	return sign * value
+	return parseBoundedLegacyAtol(text)
 }
 
 func familyBankOrdinal(resolved enginecmd.ResolvedCommand) int64 {

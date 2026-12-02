@@ -660,9 +660,6 @@ func guardedMoveExitBlocker(world MoveWorld, viewer LookViewer, room model.Room,
 	actor, actorOK := moveViewerCreature(world, viewer)
 	class := moveCreatureClass(actor, actorOK)
 	threshold := model.ClassSubDM
-	if handler == "sneak" {
-		threshold = model.ClassCaretaker
-	}
 	actorInvisible := moveViewerHasAnyFlag(world, viewer, "invisible", "PINVIS")
 	for _, creatureID := range room.CreatureIDs {
 		guard, ok := world.Creature(creatureID)

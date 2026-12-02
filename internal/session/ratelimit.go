@@ -6,10 +6,10 @@ import (
 
 // Rate-limit defaults. C had no throttle; these are Go-only safety values.
 const (
-	DefaultBurstRate    = 10           // max burst of commands in the window
-	DefaultSustainRate  = 30           // max sustained commands per second
-	DefaultRateWindow   = time.Second  // sliding window duration
-	ThrottleMessage     = "\r\n너무 빠릅니다. 잠시 기다리세요.\r\n"
+	DefaultBurstRate   = 30          // max burst of commands in the window
+	DefaultSustainRate = 10          // max sustained commands per second
+	DefaultRateWindow  = time.Second // sliding window duration
+	ThrottleMessage    = "\r\n너무 빠릅니다. 잠시 기다리세요.\r\n"
 )
 
 // nowFunc is overridable for testing.
@@ -70,7 +70,8 @@ func (r *rateLimiter) allow(now time.Time) bool {
 		i++
 	}
 	if i > 0 {
-		r.stamps = r.stamps[i:]
+		remaining := copy(r.stamps, r.stamps[i:])
+		r.stamps = r.stamps[:remaining]
 	}
 
 	// Check burst limit: no more than `burst` commands in the window.

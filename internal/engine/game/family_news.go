@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -15,6 +16,8 @@ import (
 	"github.com/0xc0de1ab/muhan/internal/world/model"
 	"github.com/0xc0de1ab/muhan/internal/world/state"
 )
+
+var familyNewsFileMu sync.Mutex
 
 const familyNewsHeader = "                      === 패거리 공지 ===\n\n"
 
@@ -148,22 +151,28 @@ func readFamilyNews(root string, familyID int) (string, bool, error) {
 }
 
 func appendFamilyNewsLine(world FamilyWorld, root string, familyID int, path string, line string) error {
+	familyNewsFileMu.Lock()
 	if err := ensureFamilyNewsFile(root, familyID, path); err != nil {
+		familyNewsFileMu.Unlock()
 		return err
 	}
 	line = familyNewsTrimLine(line)
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
+		familyNewsFileMu.Unlock()
 		return fmt.Errorf("open family news %q: %w", path, err)
 	}
 	if _, err := file.WriteString(line + "\n"); err != nil {
 		_ = file.Close()
+		familyNewsFileMu.Unlock()
 		return fmt.Errorf("append family news %q: %w", path, err)
 	}
 	if err := file.Close(); err != nil {
+		familyNewsFileMu.Unlock()
 		return fmt.Errorf("close family news %q: %w", path, err)
 	}
 	text, err := readFamilyNewsLegacyText(path)
+	familyNewsFileMu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -183,7 +192,7 @@ func ensureFamilyNewsFile(root string, familyID int, path string) error {
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		if err := jsonstore.WriteBytes(path, []byte(text)); err != nil {
 			return fmt.Errorf("rewrite family news %q as utf-8: %w", path, err)
 		}
 		return nil
@@ -197,7 +206,7 @@ func ensureFamilyNewsFile(root string, familyID int, path string) error {
 	} else if ok && strings.TrimSpace(sidecar) != "" {
 		content = sidecar
 	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+	if err := jsonstore.WriteBytes(path, []byte(content)); err != nil {
 		return fmt.Errorf("create family news %q: %w", path, err)
 	}
 	return nil

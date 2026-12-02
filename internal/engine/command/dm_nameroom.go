@@ -57,8 +57,8 @@ func dmNameroom(ctx *Context, resolved ResolvedCommand, world DMNameroomWorld) (
 		return StatusDefault, nil
 	}
 
-	argument := dmCommandArgumentText(resolved)
-	if argument == "" {
+	argument := sanitizeDMInputText(dmCommandArgumentText(resolved))
+	if strings.TrimSpace(argument) == "" {
 		ctx.WriteString("무엇으로 이름을 바꿉니까?\n")
 		return StatusDefault, nil
 	}

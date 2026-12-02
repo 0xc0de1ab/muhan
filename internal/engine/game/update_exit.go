@@ -140,6 +140,9 @@ func findRoom(world UpdateExitWorld, roomNum int) (model.Room, model.RoomID, boo
 	}
 	for _, c := range candidates {
 		if room, ok := world.GetRoom(c); ok {
+			if !room.ID.IsZero() {
+				return room, room.ID, true
+			}
 			return room, c, true
 		}
 	}

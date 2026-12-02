@@ -13,3 +13,18 @@ func finalizeMonsterDeathWithOptionalFinalizer(ctx *Context, world monsterDeathF
 	_, err := world.FinalizeMonsterDeath(victim.ID)
 	return err
 }
+
+type playerDeathFinalizeWorld interface {
+	PlayerDeath(model.PlayerID, model.CreatureID) error
+}
+
+func finalizePlayerDeathWithOptionalHook(world any, victim model.Creature, attackerID model.CreatureID) error {
+	if victim.PlayerID.IsZero() {
+		return nil
+	}
+	finalizer, ok := world.(playerDeathFinalizeWorld)
+	if !ok || finalizer == nil {
+		return nil
+	}
+	return finalizer.PlayerDeath(victim.PlayerID, attackerID)
+}

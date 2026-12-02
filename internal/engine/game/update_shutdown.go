@@ -81,6 +81,11 @@ func UpdateShutdown(world UpdateShutdownWorld, t int64) {
 			_ = world.ResaveAllRooms(true)
 			_ = world.SaveAllPlayers()
 		}
+		if boardFlusher, ok := world.(interface{ FlushDirtyBoardsAndFamilyNews(int64) error }); ok {
+			if err := boardFlusher.FlushDirtyBoardsAndFamilyNews(0); err != nil {
+				log.Printf("[PERSIST] ERROR timer shutdown FlushDirtyBoardsAndFamilyNews: %v", err)
+			}
+		}
 		world.DisconnectAll()
 		world.Terminate()
 	}

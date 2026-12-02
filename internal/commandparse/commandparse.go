@@ -39,6 +39,28 @@ func Parse(input string) Command {
 		return cmd
 	}
 
+	cmd.Num = parseArgs(&cmd, n, m, args)
+	return cmd
+}
+
+// ParseCommandFirst tokenizes input using the more common verb-first command
+// convention. It is intended as a compatibility fallback around the legacy
+// verb-final parser, not as the primary command mode.
+func ParseCommandFirst(input string) Command {
+	var cmd Command
+	tokens := splitTokens(input)
+	if len(tokens) == 0 {
+		return cmd
+	}
+
+	n, m := 0, 0
+	n = setString(cmd.Str[:], n, tokens[0])
+	cmd.Val[m] = 1
+	cmd.Num = parseArgs(&cmd, n, m, tokens[1:])
+	return cmd
+}
+
+func parseArgs(cmd *Command, n, m int, args []string) int {
 	for _, token := range args {
 		if n == m {
 			n = setString(cmd.Str[:], n, token)
@@ -68,47 +90,7 @@ func Parse(input string) Command {
 	if n > m && m < CommandMax {
 		cmd.Val[m] = 1
 	}
-	cmd.Num = n
-	return cmd
-}
-
-// ParseCommandFirst tokenizes input using the more common verb-first command
-// convention. It is intended as a compatibility fallback around the legacy
-// verb-final parser, not as the primary command mode.
-func ParseCommandFirst(input string) Command {
-	var cmd Command
-	tokens := splitTokens(input)
-	if len(tokens) == 0 {
-		return cmd
-	}
-
-	n, m := 0, 0
-	n = setString(cmd.Str[:], n, tokens[0])
-	cmd.Val[m] = 1
-
-	for _, token := range tokens[1:] {
-		if value, ok := parseNumberToken(token); ok {
-			if m >= CommandMax {
-				break
-			}
-			cmd.Val[m] = value
-			m++
-			continue
-		}
-
-		n = setString(cmd.Str[:], n, token)
-		if m >= CommandMax {
-			break
-		}
-		cmd.Val[m] = 1
-		m++
-	}
-
-	if n > m && m < CommandMax {
-		cmd.Val[m] = 1
-	}
-	cmd.Num = n
-	return cmd
+	return n
 }
 
 func splitTokens(input string) []string {

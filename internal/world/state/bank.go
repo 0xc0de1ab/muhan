@@ -10,14 +10,19 @@ import (
 
 // MarkBankDirty marks a bank as needing persistence.
 func (w *World) MarkBankDirty(bid model.BankID) {
-	if bid == "" {
+	if w == nil || bid == "" {
 		return
 	}
 	w.dirtyMu.Lock()
 	if w.bankDirty == nil {
 		w.bankDirty = make(map[model.BankID]int64)
 	}
+	if w.bankDirtySeq == nil {
+		w.bankDirtySeq = make(map[model.BankID]uint64)
+	}
+	w.nextDirtySeq++
 	w.bankDirty[bid] = time.Now().Unix()
+	w.bankDirtySeq[bid] = w.nextDirtySeq
 	w.dirtyMu.Unlock()
 }
 
@@ -54,14 +59,15 @@ func (w *World) EnsureFamilyBankRoot(familyID int, special int) (model.BankAccou
 	w.lockDomains(true, true, true, true, true, true, true)
 	ownerName := w.stateFamilyBankOwnerNameLocked(familyID, special)
 	bankID := model.BankID("bank:family:" + ownerName)
-	if account, ok := w.banks[bankID]; ok {
-		for _, objectID := range account.Objects.ObjectIDs {
+	existing, hasExisting := w.banks[bankID]
+	if hasExisting {
+		for _, objectID := range existing.Objects.ObjectIDs {
 			if objectID.IsZero() {
 				continue
 			}
 			if root, found := w.objects[objectID]; found {
 				w.unlockDomains(true, true, true, true, true, true, true)
-				return cloneBankAccount(account), cloneObject(root), nil
+				return cloneBankAccount(existing), cloneObject(root), nil
 			}
 		}
 	}
@@ -95,11 +101,24 @@ func (w *World) EnsureFamilyBankRoot(familyID int, special int) (model.BankAccou
 			"OCONTN":       "1",
 		},
 	}
-	account := model.BankAccount{
-		ID:        bankID,
-		Kind:      "family",
-		OwnerName: ownerName,
-		Objects:   model.ObjectRefList{ObjectIDs: []model.ObjectInstanceID{rootID}},
+	var account model.BankAccount
+	if hasExisting {
+		account = cloneBankAccount(existing)
+		account.ID = bankID
+		if account.Kind == "" {
+			account.Kind = "family"
+		}
+		if account.OwnerName == "" {
+			account.OwnerName = ownerName
+		}
+		account.Objects.ObjectIDs = []model.ObjectInstanceID{rootID}
+	} else {
+		account = model.BankAccount{
+			ID:        bankID,
+			Kind:      "family",
+			OwnerName: ownerName,
+			Objects:   model.ObjectRefList{ObjectIDs: []model.ObjectInstanceID{rootID}},
+		}
 	}
 	w.objects[rootID] = root
 	w.banks[bankID] = account

@@ -213,17 +213,25 @@ func pfingerPlayerFileCandidates(root string, name string, player model.Player) 
 	if root == "" {
 		root = "."
 	}
+	playerBase := filepath.Join(root, "player")
 	var out []string
 	rawName := player.Metadata.RawFields["filename"]
 	rawShard := player.Metadata.RawFields["shard"]
 	if len(rawName) != 0 && len(rawShard) != 0 {
-		out = append(out, filepath.Join(root, "player", string(rawShard), string(rawName)))
+		if path, ok := confinedFilePath(playerBase, filepath.Join(string(rawShard), string(rawName))); ok {
+			out = append(out, path)
+		}
 	}
-	if path := strings.TrimSpace(player.Metadata.LegacyPath); path != "" {
-		out = append(out, filepath.Join(root, filepath.FromSlash(path)))
+	if legacyPath := strings.TrimSpace(player.Metadata.LegacyPath); legacyPath != "" {
+		if path, ok := confinedFilePath(root, filepath.FromSlash(legacyPath)); ok {
+			out = append(out, path)
+		}
 	}
+	bucket := krtext.FirstHangulBucket(name)
 	for _, candidateName := range pfingerEncodedNameCandidates(name, player) {
-		out = append(out, filepath.Join(root, "player", krtext.FirstHangulBucket(name), candidateName))
+		if path, ok := confinedFilePath(playerBase, filepath.Join(bucket, candidateName)); ok {
+			out = append(out, path)
+		}
 	}
 	return uniqueNonEmptyPaths(out)
 }
@@ -233,9 +241,12 @@ func pfingerPostFileCandidates(root string, name string) []string {
 	if root == "" {
 		root = "."
 	}
+	postBase := filepath.Join(root, "post")
 	var out []string
 	for _, candidateName := range pfingerLegacyNameCandidates(name) {
-		out = append(out, filepath.Join(root, "post", candidateName))
+		if path, ok := confinedFilePath(postBase, candidateName); ok {
+			out = append(out, path)
+		}
 	}
 	return uniqueNonEmptyPaths(out)
 }

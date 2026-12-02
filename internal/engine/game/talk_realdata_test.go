@@ -570,7 +570,7 @@ func realTalkDataRoot(t *testing.T) string {
 		t.Fatalf("Getwd() error = %v", err)
 	}
 	for {
-		if pathExists(filepath.Join(dir, "objmon", "talk")) && pathExists(filepath.Join(dir, "src", "files3.c")) {
+		if pathExists(filepath.Join(dir, "objmon", "talk")) && pathExists(filepath.Join(dir, "go.mod")) {
 			return dir
 		}
 		parent := filepath.Dir(dir)

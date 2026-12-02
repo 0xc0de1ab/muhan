@@ -138,21 +138,16 @@ func (l *LineDiscipline) backspace() {
 
 func (l *LineDiscipline) acceptUTF8Byte(b byte) {
 	l.pendingUTF8 = append(l.pendingUTF8, b)
-	if !utf8.FullRune(l.pendingUTF8) {
-		return
+	for len(l.pendingUTF8) > 0 && utf8.FullRune(l.pendingUTF8) {
+		r, size := utf8.DecodeRune(l.pendingUTF8)
+		copy(l.pendingUTF8, l.pendingUTF8[size:])
+		l.pendingUTF8 = l.pendingUTF8[:len(l.pendingUTF8)-size]
+		if r == utf8.RuneError && size == 1 {
+			l.invalid++
+			continue
+		}
+		l.appendRune(r)
 	}
-
-	r, size := utf8.DecodeRune(l.pendingUTF8)
-	if r == utf8.RuneError && size == 1 {
-		l.invalid++
-		copy(l.pendingUTF8, l.pendingUTF8[1:])
-		l.pendingUTF8 = l.pendingUTF8[:len(l.pendingUTF8)-1]
-		return
-	}
-
-	l.appendRune(r)
-	copy(l.pendingUTF8, l.pendingUTF8[size:])
-	l.pendingUTF8 = l.pendingUTF8[:len(l.pendingUTF8)-size]
 }
 
 func (l *LineDiscipline) appendRune(r rune) {

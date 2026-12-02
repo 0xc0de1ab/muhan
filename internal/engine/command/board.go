@@ -14,6 +14,7 @@ import (
 	"github.com/0xc0de1ab/muhan/internal/krtext"
 	"github.com/0xc0de1ab/muhan/internal/migrate/boardmap"
 	"github.com/0xc0de1ab/muhan/internal/persist/cbin"
+	"github.com/0xc0de1ab/muhan/internal/persist/jsonstore"
 	"github.com/0xc0de1ab/muhan/internal/persist/legacykr"
 	"github.com/0xc0de1ab/muhan/internal/world/model"
 )
@@ -99,7 +100,7 @@ func NewBoardLookHandler(world LookWorld, root string) Handler {
 		actorName := boardActorName(world, viewer)
 		actorClass := boardActorClass(world, viewer)
 		if number := boardPostNumberTarget(resolved); number > 0 {
-			board, err := loadBoard(root, boardDir)
+			board, err := loadBoardWithWorld(world, root, boardDir)
 			if err != nil {
 				return StatusDefault, err
 			}
@@ -211,7 +212,7 @@ func NewBoardDeleteHandler(world LookWorld, root string) Handler {
 			return StatusDefault, nil
 		}
 
-		result, err := toggleBoardPostDeleted(root, boardDir, number, boardActorName(world, viewer), boardActorClass(world, viewer))
+		result, err := toggleBoardPostDeletedWithWorld(world, root, boardDir, number, boardActorName(world, viewer), boardActorClass(world, viewer))
 		if err != nil {
 			return StatusDefault, err
 		}
@@ -272,7 +273,7 @@ func (s *boardWriteState) handleBody(ctx *Context, line string) (Status, error) 
 	}
 	if strings.HasPrefix(line, ".") {
 		ClearPendingLineHandler(ctx)
-		if _, err := appendBoardPost(s.root, s.dir, s.author, s.title, s.lines, s.now()); err != nil {
+		if _, err := appendBoardPostWithWorld(s.world, s.root, s.dir, s.author, s.title, s.lines, s.now()); err != nil {
 			return StatusDefault, err
 		}
 		ctx.WriteString(boardWriteDoneMessage)
@@ -385,71 +386,100 @@ func boardActorClass(world LookWorld, viewer LookViewer) int {
 	return creatureClass(creature)
 }
 
+func withBoardFileLock(world any, fn func() error) error {
+	runLocked := func() error {
+		boardFileMu.Lock()
+		defer boardFileMu.Unlock()
+		return fn()
+	}
+	if locker, ok := world.(interface{ WithBoardFileLock(func() error) error }); ok && locker != nil {
+		return locker.WithBoardFileLock(runLocked)
+	}
+	return runLocked()
+}
+
 func loadBoard(root string, dir string) (boardmap.BoardRecord, error) {
+	return loadBoardWithWorld(nil, root, dir)
+}
+
+func loadBoardWithWorld(world any, root string, dir string) (boardmap.BoardRecord, error) {
 	boardDir, err := legacyBoardPath(root, dir)
 	if err != nil {
 		return boardmap.BoardRecord{}, err
 	}
-	board, _, err := boardmap.MapBoardDir(root, boardDir)
-	if err != nil {
-		return boardmap.BoardRecord{}, fmt.Errorf("게시판을 읽을 수 없습니다: %w", err)
+	var board boardmap.BoardRecord
+	if err := withBoardFileLock(world, func() error {
+		mapped, _, err := boardmap.MapBoardDir(root, boardDir)
+		if err != nil {
+			return fmt.Errorf("게시판을 읽을 수 없습니다: %w", err)
+		}
+		board = mapped
+		return nil
+	}); err != nil {
+		return boardmap.BoardRecord{}, err
 	}
 	return board, nil
 }
 
 func appendBoardPost(root string, dir string, author string, title string, lines []string, now time.Time) (int, error) {
-	boardFileMu.Lock()
-	defer boardFileMu.Unlock()
+	return appendBoardPostWithWorld(nil, root, dir, author, title, lines, now)
+}
 
-	boardDir, err := legacyBoardPath(root, dir)
-	if err != nil {
-		return 0, err
-	}
-	indexPath := filepath.Join(boardDir, "board_index")
-	indexData, err := os.ReadFile(indexPath)
-	if err != nil {
-		return 0, fmt.Errorf("인덱스화일을 읽을수 없습니다: %w", err)
-	}
-	if _, err := cbin.ValidateBoardIndexFile(indexData); err != nil {
-		return 0, fmt.Errorf("인덱스화일을 읽을수 없습니다: %w", err)
-	}
-	number := len(indexData)/cbin.BoardIndexSize + 1
-
-	body := strings.Join(lines, "\n")
-	if len(lines) > 0 {
-		body += "\n"
-	}
-	bodyBytes, err := legacykr.EncodeEUCKR(body)
-	if err != nil {
-		return 0, fmt.Errorf("게시물 글자를 저장할 수 없습니다: %w", err)
-	}
-	bodyPath := filepath.Join(boardDir, fmt.Sprintf("board.%d", number))
-	tempPath := filepath.Join(boardDir, fmt.Sprintf(".board.%d.tmp.%d", number, time.Now().UnixNano()))
-	if err := os.WriteFile(tempPath, bodyBytes, 0o644); err != nil {
-		return 0, fmt.Errorf("게시물 파일을 만들 수 없습니다: %w", err)
-	}
-	bodyWritten := false
-	defer func() {
-		if !bodyWritten {
-			_ = os.Remove(tempPath)
+func appendBoardPostWithWorld(world any, root string, dir string, author string, title string, lines []string, now time.Time) (int, error) {
+	var number int
+	err := withBoardFileLock(world, func() error {
+		boardDir, err := legacyBoardPath(root, dir)
+		if err != nil {
+			return err
 		}
-	}()
-	if err := os.Rename(tempPath, bodyPath); err != nil {
-		return 0, fmt.Errorf("게시물 파일을 등록할 수 없습니다: %w", err)
-	}
-	bodyWritten = true
+		indexPath := filepath.Join(boardDir, "board_index")
+		indexData, err := os.ReadFile(indexPath)
+		if err != nil {
+			return fmt.Errorf("인덱스화일을 읽을수 없습니다: %w", err)
+		}
+		if _, err := cbin.ValidateBoardIndexFile(indexData); err != nil {
+			return fmt.Errorf("인덱스화일을 읽을수 없습니다: %w", err)
+		}
+		number = len(indexData)/cbin.BoardIndexSize + 1
 
-	record, err := encodeBoardIndexRecord(number, author, title, len(lines)+1, 0, now)
+		body := strings.Join(lines, "\n")
+		if len(lines) > 0 {
+			body += "\n"
+		}
+		bodyBytes, err := legacykr.EncodeEUCKR(body)
+		if err != nil {
+			return fmt.Errorf("게시물 글자를 저장할 수 없습니다: %w", err)
+		}
+		bodyPath := filepath.Join(boardDir, fmt.Sprintf("board.%d", number))
+		tempPath := filepath.Join(boardDir, fmt.Sprintf(".board.%d.tmp.%d", number, time.Now().UnixNano()))
+		if err := os.WriteFile(tempPath, bodyBytes, 0o644); err != nil {
+			return fmt.Errorf("게시물 파일을 만들 수 없습니다: %w", err)
+		}
+		bodyWritten := false
+		defer func() {
+			if !bodyWritten {
+				_ = os.Remove(tempPath)
+			}
+		}()
+		if err := os.Rename(tempPath, bodyPath); err != nil {
+			return fmt.Errorf("게시물 파일을 등록할 수 없습니다: %w", err)
+		}
+		bodyWritten = true
+
+		record, err := encodeBoardIndexRecord(number, author, title, len(lines)+1, 0, now)
+		if err != nil {
+			return err
+		}
+		updated := make([]byte, len(indexData)+len(record))
+		copy(updated, indexData)
+		copy(updated[len(indexData):], record)
+		if err := jsonstore.WriteBytes(indexPath, updated); err != nil {
+			return fmt.Errorf("인덱스화일을 쓸 수 없습니다: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		return 0, err
-	}
-	file, err := os.OpenFile(indexPath, os.O_WRONLY|os.O_APPEND, 0)
-	if err != nil {
-		return 0, fmt.Errorf("인덱스화일을 읽을수 없습니다: %w", err)
-	}
-	defer file.Close()
-	if _, err := file.Write(record); err != nil {
-		return 0, fmt.Errorf("인덱스화일을 쓸 수 없습니다: %w", err)
 	}
 	return number, nil
 }
@@ -574,92 +604,113 @@ const (
 )
 
 func toggleBoardPostDeleted(root string, dir string, number int, actorName string, actorClass int) (boardDeleteResult, error) {
-	boardFileMu.Lock()
-	defer boardFileMu.Unlock()
+	return toggleBoardPostDeletedWithWorld(nil, root, dir, number, actorName, actorClass)
+}
 
-	if number <= 0 {
-		return boardDeleteOutOfRange, nil
-	}
-	boardDir, err := legacyBoardPath(root, dir)
-	if err != nil {
-		return boardDeleteOutOfRange, err
-	}
-	indexPath := filepath.Join(boardDir, "board_index")
-	data, err := os.ReadFile(indexPath)
-	if err != nil {
-		return boardDeleteOutOfRange, fmt.Errorf("인덱스화일을 읽을수 없습니다: %w", err)
-	}
-	if _, err := cbin.ValidateBoardIndexFile(data); err != nil {
-		return boardDeleteOutOfRange, fmt.Errorf("인덱스화일을 읽을수 없습니다: %w", err)
-	}
-	offset := (number - 1) * cbin.BoardIndexSize
-	if offset < 0 || offset+cbin.BoardIndexSize > len(data) {
-		return boardDeleteOutOfRange, nil
-	}
-	record, err := cbin.DecodeBoardIndexRecord(data[offset : offset+cbin.BoardIndexSize])
-	if err != nil {
-		return boardDeleteOutOfRange, fmt.Errorf("인덱스화일을 읽을수 없습니다: %w", err)
-	}
-	uploader := cleanDisplayText(record.Uploader.Text)
-	if uploader != actorName && actorClass < legacyBoardSubDMClass {
-		return boardDeleteForbidden, nil
-	}
+func toggleBoardPostDeletedWithWorld(world any, root string, dir string, number int, actorName string, actorClass int) (boardDeleteResult, error) {
+	result := boardDeleteOutOfRange
+	err := withBoardFileLock(world, func() error {
+		if number <= 0 {
+			result = boardDeleteOutOfRange
+			return nil
+		}
+		boardDir, err := legacyBoardPath(root, dir)
+		if err != nil {
+			result = boardDeleteOutOfRange
+			return err
+		}
+		indexPath := filepath.Join(boardDir, "board_index")
+		data, err := os.ReadFile(indexPath)
+		if err != nil {
+			result = boardDeleteOutOfRange
+			return fmt.Errorf("인덱스화일을 읽을수 없습니다: %w", err)
+		}
+		if _, err := cbin.ValidateBoardIndexFile(data); err != nil {
+			result = boardDeleteOutOfRange
+			return fmt.Errorf("인덱스화일을 읽을수 없습니다: %w", err)
+		}
+		offset := (number - 1) * cbin.BoardIndexSize
+		if offset < 0 || offset+cbin.BoardIndexSize > len(data) {
+			result = boardDeleteOutOfRange
+			return nil
+		}
+		record, err := cbin.DecodeBoardIndexRecord(data[offset : offset+cbin.BoardIndexSize])
+		if err != nil {
+			result = boardDeleteOutOfRange
+			return fmt.Errorf("인덱스화일을 읽을수 없습니다: %w", err)
+		}
+		uploader := cleanDisplayText(record.Uploader.Text)
+		if uploader != actorName && actorClass < legacyBoardSubDMClass {
+			result = boardDeleteForbidden
+			return nil
+		}
 
-	readCount := -int(record.ReadCount)
-	if readCount == 0 {
-		readCount = -1
-	}
-	binary.LittleEndian.PutUint32(data[offset+boardIndexReadCountOff:], uint32(int32(readCount)))
-	if err := os.WriteFile(indexPath, data, 0o644); err != nil {
-		return boardDeleteOutOfRange, fmt.Errorf("인덱스화일을 쓸 수 없습니다: %w", err)
-	}
-	if readCount < 0 {
-		return boardDeleteMarked, nil
-	}
-	return boardDeleteRestored, nil
+		readCount := -int(record.ReadCount)
+		if readCount == 0 {
+			readCount = -1
+		}
+		binary.LittleEndian.PutUint32(data[offset+boardIndexReadCountOff:], uint32(int32(readCount)))
+		if err := jsonstore.WriteBytes(indexPath, data); err != nil {
+			result = boardDeleteOutOfRange
+			return fmt.Errorf("인덱스화일을 쓸 수 없습니다: %w", err)
+		}
+		if readCount < 0 {
+			result = boardDeleteMarked
+			return nil
+		}
+		result = boardDeleteRestored
+		return nil
+	})
+	return result, err
 }
 
 func incrementBoardPostReadCount(root string, dir string, number int, actorName string) (bool, error) {
-	boardFileMu.Lock()
-	defer boardFileMu.Unlock()
+	return incrementBoardPostReadCountWithWorld(nil, root, dir, number, actorName)
+}
 
-	if number <= 0 {
-		return false, nil
-	}
-	boardDir, err := legacyBoardPath(root, dir)
-	if err != nil {
-		return false, err
-	}
-	indexPath := filepath.Join(boardDir, "board_index")
-	data, err := os.ReadFile(indexPath)
-	if err != nil {
-		return false, fmt.Errorf("인덱스화일을 읽을수 없습니다: %w", err)
-	}
-	if _, err := cbin.ValidateBoardIndexFile(data); err != nil {
-		return false, fmt.Errorf("인덱스화일을 읽을수 없습니다: %w", err)
-	}
-	offset := (number - 1) * cbin.BoardIndexSize
-	if offset < 0 || offset+cbin.BoardIndexSize > len(data) {
-		return false, nil
-	}
-	record, err := cbin.DecodeBoardIndexRecord(data[offset : offset+cbin.BoardIndexSize])
-	if err != nil {
-		return false, fmt.Errorf("인덱스화일을 읽을수 없습니다: %w", err)
-	}
-	if cleanDisplayText(record.Uploader.Text) == actorName {
-		return false, nil
-	}
-	readCount := int(record.ReadCount)
-	if readCount < 0 {
-		readCount--
-	} else {
-		readCount++
-	}
-	binary.LittleEndian.PutUint32(data[offset+boardIndexReadCountOff:], uint32(int32(readCount)))
-	if err := os.WriteFile(indexPath, data, 0o644); err != nil {
-		return false, fmt.Errorf("인덱스화일을 쓸 수 없습니다: %w", err)
-	}
-	return true, nil
+func incrementBoardPostReadCountWithWorld(world any, root string, dir string, number int, actorName string) (bool, error) {
+	var incremented bool
+	err := withBoardFileLock(world, func() error {
+		if number <= 0 {
+			return nil
+		}
+		boardDir, err := legacyBoardPath(root, dir)
+		if err != nil {
+			return err
+		}
+		indexPath := filepath.Join(boardDir, "board_index")
+		data, err := os.ReadFile(indexPath)
+		if err != nil {
+			return fmt.Errorf("인덱스화일을 읽을수 없습니다: %w", err)
+		}
+		if _, err := cbin.ValidateBoardIndexFile(data); err != nil {
+			return fmt.Errorf("인덱스화일을 읽을수 없습니다: %w", err)
+		}
+		offset := (number - 1) * cbin.BoardIndexSize
+		if offset < 0 || offset+cbin.BoardIndexSize > len(data) {
+			return nil
+		}
+		record, err := cbin.DecodeBoardIndexRecord(data[offset : offset+cbin.BoardIndexSize])
+		if err != nil {
+			return fmt.Errorf("인덱스화일을 읽을수 없습니다: %w", err)
+		}
+		if cleanDisplayText(record.Uploader.Text) == actorName {
+			return nil
+		}
+		readCount := int(record.ReadCount)
+		if readCount < 0 {
+			readCount--
+		} else {
+			readCount++
+		}
+		binary.LittleEndian.PutUint32(data[offset+boardIndexReadCountOff:], uint32(int32(readCount)))
+		if err := jsonstore.WriteBytes(indexPath, data); err != nil {
+			return fmt.Errorf("인덱스화일을 쓸 수 없습니다: %w", err)
+		}
+		incremented = true
+		return nil
+	})
+	return incremented, err
 }
 
 func encodeBoardIndexRecord(number int, uploader string, title string, lineCount int, readCount int, now time.Time) ([]byte, error) {
@@ -765,7 +816,7 @@ func (s *boardListState) handleLine(ctx *Context, line string) (Status, error) {
 }
 
 func (s *boardListState) render(ctx *Context) (Status, error) {
-	board, err := loadBoard(s.root, s.dir)
+	board, err := loadBoardWithWorld(s.world, s.root, s.dir)
 	if err != nil {
 		ClearPendingLineHandler(ctx)
 		return StatusDefault, err
@@ -785,12 +836,12 @@ func (s *boardListState) render(ctx *Context) (Status, error) {
 }
 
 func (s *boardListState) renderPostFromMenu(ctx *Context, number int) (Status, error) {
-	board, err := loadBoard(s.root, s.dir)
+	board, err := loadBoardWithWorld(s.world, s.root, s.dir)
 	if err != nil {
 		ClearPendingLineHandler(ctx)
 		return StatusDefault, err
 	}
-	read, err := renderBoardPostMenuPage(ctx, s.root, s.dir, board, number, s.actorName, s.actorClass)
+	read, err := renderBoardPostMenuPage(ctx, s.root, s.dir, board, number, s.actorName, s.actorClass, s.world)
 	if err != nil {
 		ClearPendingLineHandler(ctx)
 		return StatusDefault, err
@@ -965,7 +1016,7 @@ func renderBoardPost(ctx *Context, root string, dir string, board boardmap.Board
 			return StatusDefault, nil
 		}
 		ctx.WriteString(renderBoardPostHeader(post))
-		if _, err := incrementBoardPostReadCount(root, dir, number, actorName); err != nil {
+		if _, err := incrementBoardPostReadCountWithWorld(world, root, dir, number, actorName); err != nil {
 			return StatusDefault, err
 		}
 		return renderLegacyViewFile(ctx, normalizedBoardPostBody(post), "게시판 읽기 상태를 시작할 수 없습니다")
@@ -974,7 +1025,7 @@ func renderBoardPost(ctx *Context, root string, dir string, board boardmap.Board
 	return StatusDefault, nil
 }
 
-func renderBoardPostMenuPage(ctx *Context, root string, dir string, board boardmap.BoardRecord, number int, actorName string, actorClass int) (bool, error) {
+func renderBoardPostMenuPage(ctx *Context, root string, dir string, board boardmap.BoardRecord, number int, actorName string, actorClass int, world any) (bool, error) {
 	for _, post := range board.Posts {
 		if post.Number != number {
 			continue
@@ -984,7 +1035,7 @@ func renderBoardPostMenuPage(ctx *Context, root string, dir string, board boardm
 			return false, nil
 		}
 		ctx.WriteString(renderBoardPostHeader(post))
-		if _, err := incrementBoardPostReadCount(root, dir, number, actorName); err != nil {
+		if _, err := incrementBoardPostReadCountWithWorld(world, root, dir, number, actorName); err != nil {
 			return false, err
 		}
 		body := normalizedBoardPostBody(post)

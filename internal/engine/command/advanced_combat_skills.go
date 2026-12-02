@@ -213,8 +213,11 @@ func NewTaguHandlerWithDeathFinalizer(world AdvancedCombatSkillWorld, finalizer 
 		}
 
 		weapon, stopped, err := bashMaybeSpendWield(ctx, world, actor, weapon)
-		if err != nil || stopped {
+		if err != nil {
 			return StatusDefault, err
+		}
+		if stopped {
+			return StatusDefault, world.SetCreatureCooldown(actor.ID, taguCooldownKey, now, taguFailureCooldownSeconds(actor))
 		}
 		if !taguHits(actor, victim.creature) {
 			if err := world.SetCreatureCooldown(actor.ID, taguCooldownKey, now, taguMissCooldownSeconds(actor)); err != nil {
@@ -237,6 +240,8 @@ func NewTaguHandlerWithDeathFinalizer(world AdvancedCombatSkillWorld, finalizer 
 				if err := finalizeMonsterDeathWithOptionalFinalizer(ctx, world, finalizer, actor, victim.creature); err != nil {
 					return StatusDefault, err
 				}
+			} else if err := finalizePlayerDeathWithOptionalHook(world, victim.creature, actor.ID); err != nil {
+				return StatusDefault, err
 			}
 			ctx.WriteString("당신은 " + victimName + krtext.Particle(victimName, '3') + " 죽였습니다.\n")
 		}

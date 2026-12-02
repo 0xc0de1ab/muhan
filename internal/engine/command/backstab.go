@@ -166,6 +166,8 @@ func NewBackstabHandlerWithDeathFinalizer(world BackstabWorld, finalizer AttackD
 				} else if _, err := world.FinalizeMonsterDeath(victim.creature.ID); err != nil {
 					return StatusDefault, err
 				}
+			} else if err := finalizePlayerDeathWithOptionalHook(world, victim.creature, actor.ID); err != nil {
+				return StatusDefault, err
 			}
 			ctx.WriteString("\n당신은 " + victimName + krtext.Particle(victimName, '3') + " 죽였습니다.")
 			_ = broadcastRom2(ctx, world, room.ID, viewer.PlayerID, victim.creature.PlayerID, "\n"+actorName+krtext.Particle(actorName, '1')+" "+victimName+krtext.Particle(victimName, '3')+" 죽였습니다.")

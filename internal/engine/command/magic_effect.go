@@ -949,6 +949,10 @@ func magicEffectBefuddle(
 		ctx.WriteString("\n그런 사람이 존재하지 않습니다.\n")
 		return false, nil
 	}
+	if gate := magicBasicOffensivePlayerGate(ctx, world, actor, target); !gate.Allowed {
+		ctx.WriteString(gate.Message)
+		return false, nil
+	}
 	if !target.hasPlayer && creatureHasAnyFlag(target.creature, "MUNKIL", "unkillable", "cannotKill") {
 		pronoun := "그녀"
 		if creatureHasAnyFlag(target.creature, "MMALES", "male") {
@@ -1855,7 +1859,7 @@ func magicEffectSilence(
 	if err := magicEffectPrepayCastMP(world, actor, how, 12); err != nil {
 		return false, err
 	}
-	if spellFail(actor) {
+	if how != howPotion && spellFail(actor) {
 		return false, nil
 	}
 
@@ -1902,6 +1906,12 @@ func magicEffectSilence(
 		return true, nil
 	}
 
+	if creatureClass(actor) < model.ClassSubDM {
+		if gate := magicBasicOffensivePlayerGate(ctx, world, actor, target); !gate.Allowed {
+			ctx.WriteString(gate.Message)
+			return false, nil
+		}
+	}
 	if target.creature.Kind != model.CreatureKindPlayer && creatureHasAnyFlag(target.creature, "MUNKIL", "unkillable", "cannotKill") {
 		ctx.WriteString(fmt.Sprintf("\n당신은 %s에게 주술을 걸 수 없습니다.\n", getCreaturePronoun(target.creature)))
 		return false, nil
@@ -1964,7 +1974,7 @@ func magicEffectBlind(
 	if err := magicEffectPrepayCastMP(world, actor, how, 15); err != nil {
 		return false, err
 	}
-	if spellFail(actor) {
+	if how != howPotion && spellFail(actor) {
 		return false, nil
 	}
 
@@ -2007,6 +2017,12 @@ func magicEffectBlind(
 		return true, nil
 	}
 
+	if creatureClass(actor) < model.ClassSubDM {
+		if gate := magicBasicOffensivePlayerGate(ctx, world, actor, target); !gate.Allowed {
+			ctx.WriteString(gate.Message)
+			return false, nil
+		}
+	}
 	if target.creature.Kind != model.CreatureKindPlayer && creatureHasAnyFlag(target.creature, "MUNKIL", "unkillable", "cannotKill") {
 		ctx.WriteString(fmt.Sprintf("당신은 %s에게 주술을 걸 수 없습니다.", getCreaturePronoun(target.creature)))
 		return false, nil
@@ -2075,7 +2091,7 @@ func magicEffectFear(
 	if err := magicEffectPrepayCastMP(world, actor, how, 15); err != nil {
 		return false, err
 	}
-	if spellFail(actor) {
+	if how != howPotion && spellFail(actor) {
 		return false, nil
 	}
 
@@ -2123,6 +2139,12 @@ func magicEffectFear(
 		return true, nil
 	}
 
+	if creatureClass(actor) < model.ClassSubDM {
+		if gate := magicBasicOffensivePlayerGate(ctx, world, actor, target); !gate.Allowed {
+			ctx.WriteString(gate.Message)
+			return false, nil
+		}
+	}
 	if target.creature.Kind != model.CreatureKindPlayer && creatureHasAnyFlag(target.creature, "MUNKIL", "unkillable", "cannotKill") {
 		ctx.WriteString(fmt.Sprintf("당신은 %s에게 주술을 걸 수 없습니다.", getCreaturePronoun(target.creature)))
 		return false, nil
@@ -2184,7 +2206,7 @@ func magicEffectRemoveDisease(
 			return false, nil
 		}
 	}
-	if spellFail(actor) {
+	if how != howPotion && spellFail(actor) {
 		if how == howCast {
 			if err := magicEffectConsumeMP(world, actor, 12); err != nil {
 				return false, err
@@ -2285,7 +2307,7 @@ func magicEffectRemoveBlindness(
 			return false, nil
 		}
 	}
-	if spellFail(actor) {
+	if how != howPotion && spellFail(actor) {
 		if how == howCast {
 			if err := magicEffectConsumeMP(world, actor, 12); err != nil {
 				return false, err
@@ -2397,12 +2419,24 @@ func magicEffectApplyDamage(
 
 	damage = applyMagicResistanceDamage(target.creature, damage)
 
-	if _, _, _, err := damageWorld.ApplyCreatureDamage(target.creature.ID, damage); err != nil {
+	updatedTarget, _, dead, err := damageWorld.ApplyCreatureDamage(target.creature.ID, damage)
+	if err != nil {
 		return false, err
 	}
 
 	if target.creature.Kind == model.CreatureKindMonster {
 		RegisterSpellAggro(world, target.creature.ID, actor.ID)
+	}
+	if dead {
+		if !target.hasPlayer && target.creature.Kind != model.CreatureKindPlayer {
+			if finalizer, ok := world.(magicKillFinalizeWorld); ok {
+				if _, err := finalizer.FinalizeMonsterDeath(updatedTarget.ID); err != nil {
+					return false, err
+				}
+			}
+		} else if err := finalizePlayerDeathWithOptionalHook(world, updatedTarget, actor.ID); err != nil {
+			return false, err
+		}
 	}
 
 	return true, nil
@@ -2410,7 +2444,7 @@ func magicEffectApplyDamage(
 
 func magicEffectLight(ctx *Context, world StatusWorld, actor model.Creature, object model.ObjectInstance) (bool, error) {
 	how := determineHow(world, object)
-	if spellFail(actor) {
+	if how != howPotion && spellFail(actor) {
 		if how == howCast {
 			if err := magicEffectConsumeMP(world, actor, 5); err != nil {
 				return false, err

@@ -140,7 +140,7 @@ func NewUseHandlerWithRoot(world UseWorld, root string, drinkEffect DrinkEffectF
 			return NewReadScrollHandler(world, root, nil)(ctx, useTargetResolved(resolved))
 		case legacyObjectWand:
 			if onFloor {
-				return useFloorWand(ctx, world, creature, object, useTargetResolved(resolved))
+				return useFloorWand(ctx, world, player, creature, room, object, useTargetResolved(resolved))
 			}
 			return NewZapHandler(world, nil)(ctx, resolved)
 		case legacyObjectLightSource:
@@ -178,14 +178,33 @@ func clearUseActorHidden(world UseWorld, player model.Player, creature model.Cre
 	return player, creature, nil
 }
 
-func useFloorWand(ctx *Context, world UseWorld, creature model.Creature, object model.ObjectInstance, resolved ResolvedCommand) (Status, error) {
+func useFloorWand(ctx *Context, world UseWorld, player model.Player, creature model.Creature, room model.Room, object model.ObjectInstance, resolved ResolvedCommand) (Status, error) {
 	shots := objectIntPropertyOrZero(world, object, "shotsCurrent")
-	updated, err := world.SetObjectProperty(object.ID, "shotsCurrent", strconv.Itoa(shots-1))
-	if err != nil {
+	if shots < 1 {
+		ctx.WriteString("\n모두 써버렸습니다.\n")
+		return StatusDefault, nil
+	}
+	name := objectDisplayName(world, object)
+	if magicObjectAlignmentRejected(world, creature, object) {
+		ctx.WriteString("\n" + name + "의 수명이 다한 듯 수증기처럼 증발해 버렸습니다.\n")
+		return StatusDefault, nil
+	}
+	if magicObjectClassRestricted(world, creature, object) {
+		ctx.WriteString("\n당신직업세계에서 금하는 물건이기에 사용할 수 없습니다.\n")
+		return StatusDefault, nil
+	}
+	if roomHasAnyFlag(room, "noMagic", "rnomag") || zapMagicPower(world, object) < 1 {
+		ctx.WriteString("\n아무런 일도 일어나지 않습니다.\n")
+		return StatusDefault, nil
+	}
+	_ = player
+
+	if spellFail(creature) {
+		_, err := world.SetObjectProperty(object.ID, "shotsCurrent", strconv.Itoa(shots-1))
 		return StatusDefault, err
 	}
 
-	success, err := defaultZapMagicEffect(ctx, world, creature, updated, resolved)
+	success, err := defaultZapMagicEffect(ctx, world, creature, object, resolved)
 	if err != nil {
 		return StatusDefault, err
 	}
@@ -193,10 +212,9 @@ func useFloorWand(ctx *Context, world UseWorld, creature model.Creature, object 
 		return StatusDefault, nil
 	}
 
-	if text := zapObjectUseOutput(world, updated); text != "" {
+	if text := zapObjectUseOutput(world, object); text != "" {
 		ctx.WriteString(ensureTrailingNewline(text))
 	}
-	shots = objectIntPropertyOrZero(world, updated, "shotsCurrent")
 	_, err = world.SetObjectProperty(object.ID, "shotsCurrent", strconv.Itoa(shots-1))
 	return StatusDefault, err
 }
