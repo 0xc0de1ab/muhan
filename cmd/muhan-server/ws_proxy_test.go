@@ -126,12 +126,20 @@ func TestServeGracefulSignalShutdownReturnsNil(t *testing.T) {
 		})
 	}()
 
-	// Connecting once proves serve() has passed signal.Notify and entered Accept().
+	// Waiting for the login prompt proves serve() has already registered
+	// signal.Notify, accepted our connection, and started the session —
+	// eliminating any race where SIGTERM kills the test process before Notify.
 	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
 	if err != nil {
 		t.Fatalf("dial serve listener: %v", err)
 	}
-	_ = conn.Close()
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 128)
+	n, err := conn.Read(buf)
+	if err != nil || n == 0 {
+		t.Fatalf("read initial prompt before SIGTERM: n=%d err=%v", n, err)
+	}
 
 	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 		t.Fatalf("send SIGTERM: %v", err)
