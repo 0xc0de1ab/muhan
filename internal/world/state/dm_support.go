@@ -191,7 +191,7 @@ func (w *World) ReloadRoom(roomID model.RoomID) error {
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(path)
+	data, err := roommap.ReadRoomFile(path)
 	if err != nil {
 		return fmt.Errorf("read room file %q: %w", path, err)
 	}
@@ -320,7 +320,7 @@ func (w *World) LoadRoom(roomID model.RoomID) error {
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(path)
+	data, err := roommap.ReadRoomFile(path)
 	if err != nil {
 		return fmt.Errorf("read room file %q: %w", path, err)
 	}

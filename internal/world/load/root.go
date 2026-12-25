@@ -163,7 +163,8 @@ func loadRooms(root string, summary *Summary, objectResolver protoresolve.Object
 		}
 
 		summary.Counts.RoomFiles++
-		data, err := os.ReadFile(path)
+		// Cap room file reads (#17) so a single oversized file cannot OOM boot.
+		data, err := roommap.ReadRoomFile(path)
 		if err != nil {
 			summary.Counts.SkippedRooms++
 			summary.addWarning("read_room", relPath, "", "", err.Error())

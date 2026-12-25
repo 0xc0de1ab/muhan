@@ -3,6 +3,8 @@ package roommap
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -74,6 +76,30 @@ func MapRoomFileBundle(path string, data []byte) (Bundle, error) {
 
 func MapRoomFileBundleWithOptions(path string, data []byte, opts Options) (Bundle, error) {
 	return NewMapper().MapRoomFileBundleWithOptions(path, data, opts)
+}
+
+// MaxRoomFileBytes bounds the size of a legacy room data file read into memory
+// (#17). The cbin parser allows up to 10,000 creatures, 10,000 objects, and
+// three 1 MiB descriptions (~18.6 MiB flat), so 32 MiB accepts any valid room
+// while stopping a crafted file from exhausting memory or stalling callers.
+const MaxRoomFileBytes = 32 << 20
+
+// ReadRoomFile reads a legacy room data file up to MaxRoomFileBytes. Files
+// larger than the cap are rejected without buffering their full contents.
+func ReadRoomFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, MaxRoomFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxRoomFileBytes {
+		return nil, fmt.Errorf("room file %q exceeds size limit of %d bytes", path, MaxRoomFileBytes)
+	}
+	return data, nil
 }
 
 func (m Mapper) MapRoomFile(path string, data []byte) (model.Room, []string, error) {
