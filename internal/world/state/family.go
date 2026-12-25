@@ -119,14 +119,14 @@ func (w *World) MarriageInvites(specialID model.SpecialID) []string {
 // It returns false when the trimmed name is already present.
 func (w *World) AddMarriageInvite(specialID model.SpecialID, name string) (bool, error) {
 	if w == nil {
-		return false, fmt.Errorf("add marriage invite %q: world state is nil", specialID)
+		return false, fmt.Errorf("add marriage invite %d: world state is nil", specialID)
 	}
 	if specialID.IsZero() {
 		return false, fmt.Errorf("add marriage invite: special id is required")
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return false, fmt.Errorf("add marriage invite %q: name is required", specialID)
+		return false, fmt.Errorf("add marriage invite %d: name is required", specialID)
 	}
 
 	w.lockDomains(true, true, true, true, true, true, true)

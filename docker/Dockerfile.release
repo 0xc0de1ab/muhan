@@ -19,7 +19,7 @@
 # ─── Stage 1: Go 서버 빌드 ──────────────────────────────────────────────────
 # $BUILDPLATFORM 고정 → 빌더의 네이티브 플랫폼에서 1회 실행, TARGETARCH 로 크로스
 # 컴파일. CGO_ENABLED=0 이면 순수 Go 크로스컴파일이므로 QEMU 에뮬레이션 불필요.
-FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS go-builder
 
 WORKDIR /build
 

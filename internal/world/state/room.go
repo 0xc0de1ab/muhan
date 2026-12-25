@@ -101,14 +101,14 @@ func (w *World) GetRoom(id model.RoomID) (model.Room, bool) {
 // It returns false when the trimmed name is not present.
 func (w *World) RemoveMarriageInvite(specialID model.SpecialID, name string) (bool, error) {
 	if w == nil {
-		return false, fmt.Errorf("remove marriage invite %q: world state is nil", specialID)
+		return false, fmt.Errorf("remove marriage invite %d: world state is nil", specialID)
 	}
 	if specialID.IsZero() {
 		return false, fmt.Errorf("remove marriage invite: special id is required")
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return false, fmt.Errorf("remove marriage invite %q: name is required", specialID)
+		return false, fmt.Errorf("remove marriage invite %d: name is required", specialID)
 	}
 
 	w.lockDomains(true, true, true, true, true, true, true)
