@@ -9,12 +9,14 @@ import (
 	"github.com/0xc0de1ab/muhan/internal/krtext"
 	"github.com/0xc0de1ab/muhan/internal/session"
 	"github.com/0xc0de1ab/muhan/internal/world/model"
+	"github.com/0xc0de1ab/muhan/internal/world/state"
 )
 
 // UpdateActiveWorld defines the required methods for active monster ticking, combat, AI, and player death handling.
 type UpdateActiveWorld interface {
 	ActiveCreatures() []model.Creature
 	Creature(model.CreatureID) (model.Creature, bool)
+	CreatureIsPlayer(model.CreatureID) bool
 	Player(model.PlayerID) (model.Player, bool)
 	Room(model.RoomID) (model.Room, bool)
 	MovePlayerToRoom(model.PlayerID, model.RoomID) error
@@ -216,10 +218,8 @@ func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 		playerCount := len(room.PlayerIDs)
 		if playerCount == 0 {
 			for _, cid := range room.CreatureIDs {
-				if crt, ok := world.Creature(cid); ok {
-					if crt.Kind == model.CreatureKindPlayer || !crt.PlayerID.IsZero() {
-						playerCount++
-					}
+				if world.CreatureIsPlayer(cid) {
+					playerCount++
 				}
 			}
 		}
@@ -474,7 +474,7 @@ func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 								if sessionID != "" {
 									_ = world.WriteToSession(sessionID, fmt.Sprintf("\n%s%s 당신을 중독시켰습니다.", c.DisplayName, mPart), false)
 								}
-								_, _ = world.UpdatePlayerTags(targetPlayer.ID, []string{"PPOISN", "poisoned"}, nil)
+								monsterAddPlayerStatusTags(world, targetPlayer, []string{"PPOISN", "poisoned"})
 							}
 						} else if !wp1 && wp2 {
 							// Cold breath
@@ -569,7 +569,13 @@ func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 								}
 								if dead {
 									_, _ = HandlePermanentCreatureDeath(world, targetPlayer.ID, c.ID, t)
-									_, _ = world.FinalizeMonsterDeath(c.ID)
+									if groupFinalizer, ok := world.(interface {
+										FinalizeMonsterDeathForActor(model.PlayerID, model.CreatureID) (bool, error)
+									}); ok {
+										_, _ = groupFinalizer.FinalizeMonsterDeathForActor(targetPlayer.ID, c.ID)
+									} else {
+										_, _ = world.FinalizeMonsterDeath(c.ID)
+									}
 									deathMsg := fmt.Sprintf("\n%s이(가) 쓰러졌습니다.\n", c.DisplayName)
 									if sessionID != "" {
 										_ = world.WriteToSession(sessionID, deathMsg, false)
@@ -594,7 +600,7 @@ func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 						if sessionID != "" {
 							_ = world.WriteToSession(sessionID, fmt.Sprintf("\n%s%s 당신을 중독시켰습니다.", c.DisplayName, krtext.Particle(c.DisplayName, '1')), false)
 						}
-						_, _ = world.UpdatePlayerTags(targetPlayer.ID, []string{"PPOISN", "poisoned"}, nil)
+						monsterAddPlayerStatusTags(world, targetPlayer, []string{"PPOISN", "poisoned"})
 					}
 					// Disease check
 					if creatureHasAnyFlag(c, "MDISEA", "diseased") && mrand(1, 100) <= 10 {
@@ -602,7 +608,7 @@ func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 						if sessionID != "" {
 							_ = world.WriteToSession(sessionID, fmt.Sprintf("\n%s%s 당신에게 감염시켰습니다.", c.DisplayName, krtext.Particle(c.DisplayName, '1')), false)
 						}
-						_, _ = world.UpdatePlayerTags(targetPlayer.ID, []string{"PDISEA", "diseased"}, nil)
+						monsterAddPlayerStatusTags(world, targetPlayer, []string{"PDISEA", "diseased"})
 					}
 					// Blindness check
 					if creatureHasAnyFlag(c, "MBLNDR", "blinding") && mrand(1, 100) <= 10 {
@@ -610,7 +616,7 @@ func UpdateActiveMonsters(world UpdateActiveWorld, t int64) {
 						if sessionID != "" {
 							_ = world.WriteToSession(sessionID, fmt.Sprintf("\n%s%s 당신을 실명시켰습니다.", c.DisplayName, krtext.Particle(c.DisplayName, '1')), false)
 						}
-						_, _ = world.UpdatePlayerTags(targetPlayer.ID, []string{"PBLIND", "blind"}, nil)
+						monsterAddPlayerStatusTags(world, targetPlayer, []string{"PBLIND", "blind"})
 					}
 
 					// Class Skills
@@ -829,6 +835,11 @@ func applyDamageToPlayer(world UpdateActiveWorld, player model.Player, monster m
 	_ = world.BroadcastRoom(pc.RoomID, sessionID, roomMsg)
 
 	if dead {
+		if tryAngelRevivePlayer(world, player) {
+			_, _ = world.AddEnemy(monster.ID, pc.ID)
+			_, _ = world.AddEnemy(pc.ID, monster.ID)
+			return false
+		}
 		_ = killPlayer(world, player, monster)
 		return true
 	} else {
@@ -857,7 +868,46 @@ func applyDamageToPlayer(world UpdateActiveWorld, player model.Player, monster m
 	return false
 }
 
+func tryAngelRevivePlayer(world UpdateActiveWorld, player model.Player) bool {
+	pc, ok := world.Creature(player.CreatureID)
+	if !ok {
+		return false
+	}
+	hasAngel := creatureHasAnyFlag(pc, "PANGEL", "angel")
+	if !hasAngel {
+		if latestPlayer, ok := world.Player(player.ID); ok {
+			hasAngel = hasAnyNormalizedFlag(latestPlayer.Metadata.Tags, "PANGEL", "angel")
+		}
+	}
+	if !hasAngel {
+		return false
+	}
+
+	sessionID := activePlayerSessionID(world, player.ID)
+	if sessionID != "" {
+		_ = world.WriteToSession(sessionID, "\n\n애석하게도 정령이 당신을 대신해서 죽었습니다.\n", false)
+	}
+	_, _ = world.UpdatePlayerTags(player.ID, nil, []string{"PANGEL", "angel"})
+	_, _ = world.UpdateCreatureTags(pc.ID, nil, []string{"PANGEL", "angel"})
+	if deleter, ok := world.(interface {
+		DeleteEffectExpiration(model.CreatureID, string)
+	}); ok {
+		deleter.DeleteEffectExpiration(pc.ID, "PANGEL")
+	}
+
+	hpMax := creatureStat(pc, "hpMax")
+	if hpMax < 1 {
+		hpMax = 1
+	}
+	_ = world.SetCreatureStat(pc.ID, "hpCurrent", hpMax)
+	// Legacy C (src/update.c:595): if(att_ptr->hpcur > 1) break;
+	return hpMax > 1
+}
+
 func killPlayer(world UpdateActiveWorld, player model.Player, monster model.Creature) error {
+	if tryAngelRevivePlayer(world, player) {
+		return nil
+	}
 	pc, ok := world.Creature(player.CreatureID)
 	if !ok {
 		return nil
@@ -889,8 +939,11 @@ func killPlayer(world UpdateActiveWorld, player model.Player, monster model.Crea
 			return err
 		}
 
-		if _, err := world.UpdatePlayerTags(player.ID, nil, []string{"PPOISN", "poison", "PDISEA", "disease"}); err != nil {
+		if _, err := world.UpdatePlayerTags(player.ID, nil, []string{"PPOISN", "poison", "poisoned", "PDISEA", "disease", "diseased"}); err != nil {
 			return err
+		}
+		if !player.CreatureID.IsZero() {
+			_, _ = world.UpdateCreatureTags(player.CreatureID, nil, []string{"PPOISN", "poison", "poisoned", "PDISEA", "disease", "diseased"})
 		}
 
 		if err := world.MovePlayerToRoom(player.ID, model.RoomID("room:1008")); err != nil {
@@ -926,9 +979,56 @@ func playerRetaliate(world UpdateActiveWorld, player model.Player, monster model
 		}
 	}
 
-	// Wire recalc for accurate player counterattack stats
+	// Wire recalc and re-read creatures so THAC0 and armor are never stale.
 	_ = world.RecalculateTHACO(pc.ID)
 	_ = world.RecalculateAC(monster.ID)
+	if freshPC, ok := world.Creature(pc.ID); ok {
+		pc = freshPC
+	}
+	if freshMon, ok := world.Creature(monster.ID); ok {
+		monster = freshMon
+	}
+
+	sessionID := activePlayerSessionID(world, player.ID)
+
+	hasWield := false
+	var wieldObj model.ObjectInstance
+	if slotID := pc.Equipment["wield"]; !slotID.IsZero() {
+		if obj, ok := world.Object(slotID); ok {
+			wieldObj = obj
+			hasWield = true
+		}
+	}
+
+	// Match C attack_crt() (src/command5.c): MMAGIC blocks all physical hits and
+	// MENONL requires a weapon with adjustment >= 1.
+	if creatureHasAnyFlag(monster, "MMAGIC", "magicOnly") ||
+		(creatureHasAnyFlag(monster, "MENONL", "magicOrEnchantedOnly") &&
+			(!hasWield || activeObjectIntProp(world, wieldObj, "adjustment") < 1)) {
+		if sessionID != "" {
+			_ = world.WriteToSession(sessionID, "\n그 상대에게는 아무 소용이 없습니다.\n", false)
+		}
+		return
+	}
+
+	class := creatureStat(pc, "class")
+	level := pc.Level
+	if statLevel := creatureStat(pc, "level"); statLevel > level {
+		level = statLevel
+	}
+
+	// PUPDMG multi-swing count (src/command5.c:207-216).
+	swingCount := 1
+	if creatureHasAnyFlag(pc, "PUPDMG", "upDamage", "upDmg") {
+		if (class == model.ClassInvincible && level > 100) || class > model.ClassInvincible {
+			if (level-97)/10+mrand(0, 3) > 2 {
+				swingCount++
+			}
+		}
+		if class > model.ClassInvincible && mrand(1, 4) == 1 {
+			swingCount++
+		}
+	}
 
 	thaco := creatureStat(pc, "thaco")
 	monsterArmor := creatureStat(monster, "armor")
@@ -940,76 +1040,189 @@ func playerRetaliate(world UpdateActiveWorld, player model.Player, monster model
 		target += 5
 	}
 
-	roll := mrand(1, 30)
-	if roll < target {
-		sessionID := activePlayerSessionID(world, player.ID)
-		if sessionID != "" {
-			_ = world.WriteToSession(sessionID, fmt.Sprintf("\n당신의 공격은 빗나갔습니다.\n"), false)
-		}
-		return
-	}
-
-	damage := 0
-	hasWield := false
-	var wieldObj model.ObjectInstance
-	for key, slotID := range pc.Equipment {
-		if key == "wield" {
-			if obj, ok := world.Object(slotID); ok {
-				wieldObj = obj
-				hasWield = true
-				break
+	var heldObj model.ObjectInstance
+	hasHeldWeapon := false
+	if slotID := pc.Equipment["held"]; !slotID.IsZero() {
+		if obj, ok := world.Object(slotID); ok {
+			if activeObjectIntProp(world, obj, "type") < 5 {
+				heldObj = obj
+				hasHeldWeapon = true
 			}
 		}
 	}
 
-	if hasWield {
-		nd := activeObjectIntProp(world, wieldObj, "nDice")
-		sd := activeObjectIntProp(world, wieldObj, "sDice")
-		pd := activeObjectIntProp(world, wieldObj, "pDice")
-		damage = rollDice(nd, sd, pd) + strengthDamageBonus(pc)
-	} else {
-		nd := pc.Stats["nDice"]
-		sd := pc.Stats["sDice"]
-		pd := pc.Stats["pDice"]
-		damage = rollDice(nd, sd, pd) + strengthDamageBonus(pc)
-		class := creatureStat(pc, "class")
-		if class == model.ClassBarbarian || class > model.ClassInvincible {
-			damage += (pc.Level + 3) / 4
+	for swing := 0; swing < swingCount; swing++ {
+		roll := mrand(1, 30)
+		if roll < target {
+			if sessionID != "" {
+				_ = world.WriteToSession(sessionID, "\n당신의 공격은 빗나갔습니다.\n", false)
+			}
+			continue
 		}
-	}
 
-	if damage < 1 {
-		damage = 1
-	}
+		damage := 0
+		if hasWield {
+			nd := activeObjectIntProp(world, wieldObj, "nDice")
+			sd := activeObjectIntProp(world, wieldObj, "sDice")
+			pd := activeObjectIntProp(world, wieldObj, "pDice")
+			damage = rollDice(nd, sd, pd) + strengthDamageBonus(pc)
+			if class != model.ClassMage && class != model.ClassCleric {
+				wType := activeObjectIntProp(world, wieldObj, "type")
+				if wType >= 0 && wType < 5 {
+					damage += model.WeaponProficiencyPercent(class, creatureProficiency(pc, wType)) / 10
+				}
+				if hasHeldWeapon {
+					hnd := activeObjectIntProp(world, heldObj, "nDice")
+					hsd := activeObjectIntProp(world, heldObj, "sDice")
+					hpd := activeObjectIntProp(world, heldObj, "pDice")
+					damage += rollDice(hnd, hsd, hpd) / 10
+				}
+			}
+		} else {
+			nd := pc.Stats["nDice"]
+			sd := pc.Stats["sDice"]
+			pd := pc.Stats["pDice"]
+			damage = rollDice(nd, sd, pd) + strengthDamageBonus(pc)
+			if class == model.ClassBarbarian || class > model.ClassInvincible {
+				damage += (level + 3) / 4
+			}
+		}
 
-	_, applied, dead, err := world.ApplyCreatureDamage(monster.ID, damage)
-	if err != nil {
-		return
-	}
-	_ = world.RecordCreatureDamage(monster.ID, pc.ID, applied)
+		if damage < 1 {
+			damage = 1
+		}
 
-	sessionID := activePlayerSessionID(world, player.ID)
-	if sessionID != "" {
-		_ = world.WriteToSession(sessionID, fmt.Sprintf("\n당신은 %s에게 %d만큼의 피해를 주었습니다.\n", monster.DisplayName, applied), false)
-	}
+		if class == model.ClassPaladin {
+			alignment := creatureStat(pc, "alignment")
+			if alignment < 0 {
+				damage /= 2
+				if damage < 1 {
+					damage = 1
+				}
+				if sessionID != "" {
+					_ = world.WriteToSession(sessionID, "\n당신의 악행이 양심을 괴롭힙니다.", false)
+				}
+			} else if alignment > 250 {
+				damage += mrand(1, 3)
+				if sessionID != "" {
+					_ = world.WriteToSession(sessionID, "\n당신의 선행이 능력을 배가시킵니다.", false)
+				}
+			}
+		}
 
-	roomMsg := fmt.Sprintf("\n%s%s %s에게 %d만큼의 피해를 입힙니다.\n", pc.DisplayName, krtext.Particle(pc.DisplayName, '1'), monster.DisplayName, applied)
-	_ = world.BroadcastRoom(pc.RoomID, sessionID, roomMsg)
+		// Legacy C attack_crt() multi-hit multiplier (src/command5.c:320-352):
+		// Paladin scales by level/20; Caretaker+ and SPALADIN roll 1..8 (avg 4.05x).
+		num := retaliateStrikeMultiplier(pc, class, level)
+		if num != 1 {
+			damage = int(float64(damage) * float64(num) * 0.9)
+			if damage < 1 {
+				damage = 1
+			}
+		}
 
-	if dead {
-		_, _ = HandlePermanentCreatureDeath(world, player.ID, monster.ID, t)
-		_, _ = world.FinalizeMonsterDeath(monster.ID)
-		deathMsg := fmt.Sprintf("\n%s%s 쓰러졌습니다.\n", monster.DisplayName, krtext.Particle(monster.DisplayName, '1'))
+		_, applied, dead, err := world.ApplyCreatureDamage(monster.ID, damage)
+		if err != nil {
+			return
+		}
+		_ = world.RecordCreatureDamage(monster.ID, pc.ID, applied)
+
 		if sessionID != "" {
-			_ = world.WriteToSession(sessionID, deathMsg, false)
+			if num == 1 {
+				_ = world.WriteToSession(sessionID, fmt.Sprintf("\n당신은 %s에게 %d만큼의 피해를 주었습니다.\n", monster.DisplayName, applied), false)
+			} else {
+				_ = world.WriteToSession(sessionID, fmt.Sprintf("\n(x%d) 당신은 %s에게 %d만큼의 피해를 주었습니다.\n", num, monster.DisplayName, applied), false)
+			}
 		}
-		_ = world.BroadcastRoom(pc.RoomID, sessionID, deathMsg)
-		_ = world.ClearCreatureEnemies(monster.ID)
-	} else {
+
+		var roomMsg string
+		if num == 1 {
+			roomMsg = fmt.Sprintf("\n%s%s %s에게 %d만큼의 피해를 입힙니다.\n", pc.DisplayName, krtext.Particle(pc.DisplayName, '1'), monster.DisplayName, applied)
+		} else {
+			roomMsg = fmt.Sprintf("\n(x%d) %s%s %s에게 %d만큼의 피해를 입힙니다.\n", num, pc.DisplayName, krtext.Particle(pc.DisplayName, '1'), monster.DisplayName, applied)
+		}
+		_ = world.BroadcastRoom(pc.RoomID, sessionID, roomMsg)
+
+		// Legacy C attack_crt() PANGEL spirit follow-up hit (src/command5.c:366-386).
+		if !dead && damage > 0 && applied > 0 && creatureHasAnyFlag(pc, "PANGEL", "angel") {
+			angelChance := ((level + 3) / 4) +
+				legacyStatBonus(creatureStat(pc, "intelligence"))*3 +
+				legacyStatBonus(creatureStat(pc, "piety"))*5
+			if angelChance > 80 {
+				angelChance = 80
+			}
+			if mrand(1, 160) <= angelChance {
+				angelDmg := mrand(damage/2, applied)
+				if angelDmg > 0 {
+					_, angelApplied, angelDead, angelErr := world.ApplyCreatureDamage(monster.ID, angelDmg)
+					if angelErr == nil {
+						_ = world.RecordCreatureDamage(monster.ID, pc.ID, angelApplied)
+						if angelApplied > 0 && sessionID != "" {
+							_ = world.WriteToSession(sessionID, fmt.Sprintf("\n당신의 정령이 %s에게 %d만큼의 피해를 주었습니다.\n", monster.DisplayName, angelApplied), false)
+						}
+						dead = angelDead
+					}
+				}
+			}
+		}
+
+		if dead {
+			_, _ = HandlePermanentCreatureDeath(world, player.ID, monster.ID, t)
+			if groupFinalizer, ok := world.(interface {
+				FinalizeMonsterDeathForActor(model.PlayerID, model.CreatureID) (bool, error)
+			}); ok {
+				_, _ = groupFinalizer.FinalizeMonsterDeathForActor(player.ID, monster.ID)
+			} else {
+				_, _ = world.FinalizeMonsterDeath(monster.ID)
+			}
+			deathMsg := fmt.Sprintf("\n%s%s 쓰러졌습니다.\n", monster.DisplayName, krtext.Particle(monster.DisplayName, '1'))
+			if sessionID != "" {
+				_ = world.WriteToSession(sessionID, deathMsg, false)
+			}
+			_ = world.BroadcastRoom(pc.RoomID, sessionID, deathMsg)
+			_ = world.ClearCreatureEnemies(monster.ID)
+			return
+		}
 		wasNew1, _ := world.AddEnemy(monster.ID, pc.ID)
 		wasNew2, _ := world.AddEnemy(pc.ID, monster.ID)
 		_ = wasNew1 || wasNew2 // aggro gained (mutual hatred established on counter/retaliate)
 	}
+}
+
+func retaliateStrikeMultiplier(pc model.Creature, class int, level int) int {
+	num := 1
+	if class == model.ClassPaladin {
+		switch level / 20 {
+		case 0, 1:
+			num = 1
+		case 2:
+			num = mrand(1, 3)
+		case 3:
+			num = 2
+		case 4:
+			num = mrand(1, 4)
+		case 5:
+			num = 3
+		case 6:
+			num = mrand(1, 5)
+		case 7:
+			num = 4
+		case 8:
+			num = mrand(1, 5)
+		case 9:
+			num = 5
+		case 10:
+			num = mrand(5, 6)
+		default:
+			num = 1
+		}
+	}
+	if class >= model.ClassCaretaker || creatureHasAnyFlag(pc, "SPALADIN", "paladinTraining") {
+		num = mrand(1, 8)
+		if num < 1 {
+			num = 1
+		}
+	}
+	return num
 }
 
 func monsterCastSpell(world UpdateActiveWorld, c model.Creature, targetPlayer model.Player, t int64) int {
@@ -2455,6 +2668,7 @@ func legacyMonsterDissolveItem(world UpdateActiveWorld, monster model.Creature, 
 		return false
 	}
 	_ = world.RecalculateAC(targetPC.ID)
+	_ = world.RecalculateTHACO(targetPC.ID)
 	return true
 }
 
@@ -2480,7 +2694,7 @@ func monsterCastBlindSpell(world UpdateActiveWorld, c model.Creature, targetPlay
 	if legacyMonsterSpellFails(c) {
 		return 0
 	}
-	_, _ = world.UpdatePlayerTags(targetPlayer.ID, []string{"PBLIND", "blind"}, nil)
+	monsterAddPlayerStatusTags(world, targetPlayer, []string{"PBLIND", "blind"})
 
 	sessionID := activePlayerSessionID(world, targetPlayer.ID)
 	targetName := activePlayerDisplayName(world, targetPlayer)
@@ -2512,8 +2726,9 @@ func monsterCastSilenceSpell(world UpdateActiveWorld, c model.Creature, targetPl
 	if legacyMonsterSpellFails(c) {
 		return 0
 	}
-	_, _ = world.UpdatePlayerTags(targetPlayer.ID, []string{"PSILNC", "silenced"}, nil)
+	monsterAddPlayerStatusTags(world, targetPlayer, []string{"PSILNC", "silenced"})
 	_ = world.SetCreatureCooldown(targetPC.ID, "silenced", t, duration)
+	monsterSetEffectExpiration(world, targetPC.ID, "PSILNC", t+duration)
 
 	sessionID := activePlayerSessionID(world, targetPlayer.ID)
 	targetName := activePlayerDisplayName(world, targetPlayer)
@@ -2545,8 +2760,9 @@ func monsterCastFearSpell(world UpdateActiveWorld, c model.Creature, targetPlaye
 		duration /= 2
 	}
 
-	_, _ = world.UpdatePlayerTags(targetPlayer.ID, []string{"PFEARS", "fearful"}, nil)
+	monsterAddPlayerStatusTags(world, targetPlayer, []string{"PFEARS", "fearful"})
 	_ = world.SetCreatureCooldown(targetPC.ID, "fearful", t, duration)
+	monsterSetEffectExpiration(world, targetPC.ID, "PFEARS", t+duration)
 
 	sessionID := activePlayerSessionID(world, targetPlayer.ID)
 	targetName := activePlayerDisplayName(world, targetPlayer)
@@ -3326,6 +3542,9 @@ func (w *loopUpdateActiveWorld) ActiveCreatures() []model.Creature {
 func (w *loopUpdateActiveWorld) Creature(id model.CreatureID) (model.Creature, bool) {
 	return w.w.Creature(id)
 }
+func (w *loopUpdateActiveWorld) CreatureIsPlayer(id model.CreatureID) bool {
+	return w.w.CreatureIsPlayer(id)
+}
 func (w *loopUpdateActiveWorld) Player(id model.PlayerID) (model.Player, bool) {
 	return w.w.Player(id)
 }
@@ -3386,6 +3605,35 @@ func (w *loopUpdateActiveWorld) RemoveCreature(creatureID model.CreatureID) erro
 func (w *loopUpdateActiveWorld) FinalizeMonsterDeath(creatureID model.CreatureID) (bool, error) {
 	return w.w.FinalizeMonsterDeath(creatureID)
 }
+func (w *loopUpdateActiveWorld) FinalizeMonsterDeathForActor(actorID model.PlayerID, creatureID model.CreatureID) (bool, error) {
+	var (
+		ok  bool
+		err error
+	)
+	if w.l != nil && w.l.groupMemory != nil && !actorID.IsZero() {
+		if snapshot, hasGroup := w.l.groupMemory.Snapshot(string(actorID)); hasGroup {
+			if leaderID, followerIDs, resolved := snapshot.CreatureSnapshot(w.w); resolved {
+				ok, err = w.w.FinalizeMonsterDeathWithOptions(creatureID, state.FinalizeMonsterDeathOptions{
+					RewardGroup: state.MonsterDeathRewardGroup{
+						LeaderID:    leaderID,
+						FollowerIDs: followerIDs,
+					},
+				})
+				if !actorID.IsZero() {
+					w.w.MarkPlayerDirty(actorID)
+					w.w.QueueSave(actorID, "")
+				}
+				return ok, err
+			}
+		}
+	}
+	ok, err = w.w.FinalizeMonsterDeath(creatureID)
+	if !actorID.IsZero() {
+		w.w.MarkPlayerDirty(actorID)
+		w.w.QueueSave(actorID, "")
+	}
+	return ok, err
+}
 func (w *loopUpdateActiveWorld) UseCreatureCooldown(creatureID model.CreatureID, key string, nowUnix int64, intervalSeconds int64) (int64, bool, error) {
 	return w.w.UseCreatureCooldown(creatureID, key, nowUnix, intervalSeconds)
 }
@@ -3430,4 +3678,7 @@ func (w *loopUpdateActiveWorld) RecalculateTHACO(creatureID model.CreatureID) er
 }
 func (w *loopUpdateActiveWorld) SetEffectExpiration(creatureID model.CreatureID, tag string, expires int64) {
 	w.l.SetEffectExpiration(creatureID, tag, expires)
+}
+func (w *loopUpdateActiveWorld) DeleteEffectExpiration(creatureID model.CreatureID, tag string) {
+	w.l.DeleteEffectExpiration(creatureID, tag)
 }

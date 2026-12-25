@@ -335,10 +335,10 @@ func TestUpdatePlayerStatusesClampsDexterityAndCapsVitalsOnExpiry(t *testing.T) 
 		Metadata:   model.Metadata{Tags: []string{"PHASTE", "PUPDMG"}},
 	}
 	w.creatures["creature:alice"] = model.Creature{
-		ID:         "creature:alice",
-		Kind:       model.CreatureKindPlayer,
-		PlayerID:   "player:alice",
-		Metadata:   model.Metadata{Tags: []string{"PHASTE", "PUPDMG"}},
+		ID:       "creature:alice",
+		Kind:     model.CreatureKindPlayer,
+		PlayerID: "player:alice",
+		Metadata: model.Metadata{Tags: []string{"PHASTE", "PUPDMG"}},
 		Stats: map[string]int{
 			"class":     model.ClassFighter,
 			"level":     10,

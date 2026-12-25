@@ -494,6 +494,7 @@ func (s *weaponForgePromptState) handleConfirm(ctx *Context, line string) (Statu
 
 	ctx.WriteString("\n주인이 당신에게 새로 제작된 무기를 건네줍니다.")
 	_ = roomBroadcast(ctx, s.request.RoomID, fmt.Sprintf("\n%s이   무기를  제련하였습니다.", creature.DisplayName))
+	queueTrainPlayerSave(s.world, s.request.PlayerID, "weapon forge")
 	return StatusDefault, nil
 }
 
@@ -674,6 +675,7 @@ func applyClassChangeLevelDown(mutator classChangeMutationWorld, world CraftingC
 			return err
 		}
 	}
+	recalculateAdvancementCombatStats(world, creature.ID)
 	return nil
 }
 

@@ -208,7 +208,7 @@ func TestEightHandlerPreAttemptRejectionsDoNotStartCooldown(t *testing.T) {
 			loaded := formationSkillsWorld(t)
 			tt.mutate(loaded)
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := NewEightHandler(world)(ctx, ResolvedCommand{})
@@ -321,7 +321,7 @@ func TestEightHandlerRejectsInvalidInputs(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := NewEightHandler(world)(ctx, ResolvedCommand{})
 			if err != nil {
@@ -542,7 +542,7 @@ func TestNahanHandlerRejectsInvalidInputs(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := NewNahanHandler(world)(ctx, ResolvedCommand{Args: tt.args})
 			if err != nil {
@@ -669,7 +669,7 @@ func TestFormationSkillsCanBeRegisteredByLegacyNames(t *testing.T) {
 				withAttackRolls(t, 1)
 			}
 			world := state.NewWorld(formationSkillsWorld(t))
-	defer world.Close()
+			defer world.Close()
 			dispatcher := formationSkillsDispatcher(t, world)
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := dispatcher.DispatchLine(ctx, tt.line)
@@ -817,4 +817,45 @@ func formationSkillsWorld(t *testing.T) *worldload.World {
 		Properties:  map[string]string{"type": "1", "pDice": "5"},
 	})
 	return loaded
+}
+
+func TestEightHandlerStunsMonstersAndAwardsWeaponProficiency(t *testing.T) {
+	withAttackRolls(t, 1)
+	loaded := formationSkillsWorld(t)
+	sword := loaded.Objects["object:sword"]
+	sword.Properties["pDice"] = "35" // 3*3 + 35*4 = 149 dmg -> dur = min(20, 149/20) = 7 > 5
+	loaded.Objects[sword.ID] = sword
+	for _, id := range []model.CreatureID{"creature:goblin", "creature:orc"} {
+		mob := loaded.Creatures[id]
+		mob.Stats["hpCurrent"] = 200
+		mob.Stats["hpMax"] = 200
+		mob.Stats["experience"] = 1000
+		loaded.Creatures[id] = mob
+	}
+	world := state.NewWorld(loaded)
+	defer world.Close()
+
+	ctx := &Context{ActorID: "player:alice"}
+	status, err := NewEightHandler(world)(ctx, ResolvedCommand{})
+	if err != nil {
+		t.Fatalf("handler() error = %v", err)
+	}
+	if status != StatusDefault || !strings.Contains(ctx.OutputString(), "움직이지 못합니다.") {
+		t.Fatalf("status/output = %d/%q, want stun message", status, ctx.OutputString())
+	}
+
+	now := time.Now().Unix()
+	for _, id := range []model.CreatureID{"creature:goblin", "creature:orc"} {
+		if remaining, ready, err := world.UseCreatureCooldown(id, "attack", now, 0); err != nil {
+			t.Fatalf("UseCreatureCooldown(%q, attack) error = %v", id, err)
+		} else if ready || remaining <= 0 {
+			t.Fatalf("%s attack cooldown ready/remaining = %v/%d, want stunned attack cooldown", id, ready, remaining)
+		}
+	}
+
+	alice, _ := world.Creature("creature:alice")
+	// Each of 2 targets grants (149 * 1000) / (200 * 2) = 372 -> total 744 thrust proficiency.
+	if got := alice.Properties["proficiency/thrust"]; got != "744" {
+		t.Fatalf("alice proficiency/thrust = %q, want %q", got, "744")
+	}
 }

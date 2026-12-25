@@ -169,7 +169,7 @@ func TestInventoryHandlerUsesLegacyBlindMessage(t *testing.T) {
 				loaded.Creatures[creature.ID] = tt.creature(creature)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			handler := NewInventoryHandler(world)
 
 			ctx := &Context{ActorID: "player:alice"}
@@ -256,7 +256,7 @@ func TestInventoryHandlerRendersMagicNamesOnlyForDetector(t *testing.T) {
 				loaded.Creatures[creature.ID] = creature
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			handler := NewInventoryHandler(world)
 
 			ctx := &Context{ActorID: "player:alice"}
@@ -339,7 +339,7 @@ func TestInventoryHandlerHidesInvisibleObjectsUnlessDetector(t *testing.T) {
 			})
 
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			handler := NewInventoryHandler(world)
 			ctx := &Context{ActorID: "player:alice"}
 

@@ -94,6 +94,7 @@ func NewWearHandler(world EquipWorld) Handler {
 		if err := markEquipObjectWorn(world, object.ID); err != nil {
 			return StatusDefault, err
 		}
+		recalculateEquipCombatStats(world, creature.ID, true, false)
 		ctx.WriteString(wearSuccessMessage(world, object, name))
 		writeEquipUseOutput(ctx, world, object, true)
 		return StatusDefault, nil
@@ -137,6 +138,7 @@ func NewRemoveObjectHandler(world EquipWorld) Handler {
 		if err := clearEquipObjectWorn(world, object.ID); err != nil {
 			return StatusDefault, err
 		}
+		recalculateEquipCombatStats(world, creature.ID, true, true)
 		ctx.WriteString("당신은 " + name + krtext.Particle(name, '3') + " 벗었습니다.")
 		return StatusDefault, nil
 	}
@@ -170,6 +172,10 @@ func NewReadyHandler(world EquipWorld) Handler {
 			ctx.WriteString("당신은 그것을 무장할 수 없습니다.")
 			return StatusDefault, nil
 		}
+		if shots, ok := objectFirstIntProperty(world, object, "shotsCurrent", "shotscur"); ok && shots < 1 {
+			ctx.WriteString("당신은 그것을 무장할 수 없습니다.")
+			return StatusDefault, nil
+		}
 		if message, drop := equipRestrictionMessage(world, creature, object, equipActionReady); message != "" {
 			if drop {
 				if err := world.MoveObject(object.ID, model.ObjectLocation{RoomID: player.RoomID}); err != nil {
@@ -189,6 +195,7 @@ func NewReadyHandler(world EquipWorld) Handler {
 		if err := markEquipObjectWorn(world, object.ID); err != nil {
 			return StatusDefault, err
 		}
+		recalculateEquipCombatStats(world, creature.ID, true, true)
 		if replacedName != "" {
 			ctx.WriteString("당신은 " + replacedName + krtext.Particle(replacedName, '3') + " 벗고, " + name + krtext.Particle(name, '4') + " 전투태세를 취합니다.")
 		} else {
@@ -246,6 +253,7 @@ func NewHoldHandler(world EquipWorld) Handler {
 		if err := markEquipObjectHeld(world, object); err != nil {
 			return StatusDefault, err
 		}
+		recalculateEquipCombatStats(world, creature.ID, true, false)
 		ctx.WriteString("당신은 " + name + krtext.Particle(name, '3') + " 쥐었습니다.")
 		if objectLegacyTypeOrKind(world, object) != legacyObjectPotion {
 			writeEquipUseOutput(ctx, world, object, true)
@@ -324,6 +332,7 @@ func wearAll(ctx *Context, world EquipWorld, creature model.Creature) (Status, e
 		ctx.WriteString("당신은 입을 물건을 가지고 있지 않습니다.")
 		return StatusDefault, nil
 	}
+	recalculateEquipCombatStats(world, creature.ID, true, false)
 	ctx.WriteString("당신은 입을 수 있는 장비를 모두 입었습니다.")
 	return StatusDefault, nil
 }
@@ -352,6 +361,7 @@ func removeAllEquipment(ctx *Context, world EquipWorld, creature model.Creature)
 		ctx.WriteString(legacyEquipmentEmptyMessage)
 		return StatusDefault, nil
 	}
+	recalculateEquipCombatStats(world, creature.ID, true, true)
 	text := strings.Join(names, ", ")
 	ctx.WriteString("당신은 " + text + krtext.Particle(text, '3') + " 벗었습니다.")
 	return StatusDefault, nil
@@ -370,7 +380,27 @@ func moveEquippedSlotToInventory(world EquipWorld, creature model.Creature, slot
 	if err := world.MoveObject(objectID, model.ObjectLocation{CreatureID: creature.ID, Slot: "inventory"}); err != nil {
 		return "", err
 	}
+	if err := clearEquipObjectWornAndHeld(world, objectID); err != nil {
+		return "", err
+	}
 	return name, nil
+}
+
+func recalculateEquipCombatStats(world EquipWorld, creatureID model.CreatureID, calcAC bool, calcTHACO bool) {
+	if calcAC {
+		if recalc, ok := world.(interface {
+			RecalculateAC(model.CreatureID) error
+		}); ok {
+			_ = recalc.RecalculateAC(creatureID)
+		}
+	}
+	if calcTHACO {
+		if recalc, ok := world.(interface {
+			RecalculateTHACO(model.CreatureID) error
+		}); ok {
+			_ = recalc.RecalculateTHACO(creatureID)
+		}
+	}
 }
 
 type equipObjectTagUpdater interface {

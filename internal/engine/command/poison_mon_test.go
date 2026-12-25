@@ -197,7 +197,7 @@ func TestPoisonMonHandlerRejectsInvalidInputs(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			handler := NewPoisonMonHandler(world)
 
 			ctx := &Context{ActorID: "player:alice"}
@@ -217,7 +217,7 @@ func TestPoisonMonHandlerCanBeRegisteredByDispatcher(t *testing.T) {
 		t.Run(line, func(t *testing.T) {
 			withAttackRolls(t, 1, 100)
 			world := state.NewWorld(poisonMonWorld(t, model.ClassInvincible, true))
-	defer world.Close()
+			defer world.Close()
 			dispatcher := poisonMonDispatcher(t, world)
 
 			ctx := &Context{ActorID: "player:alice"}
@@ -277,4 +277,35 @@ func poisonMonWorld(t *testing.T, class int, trained bool) *worldload.World {
 	}
 	loaded.Creatures[alice.ID] = alice
 	return loaded
+}
+
+func TestPoisonMonHandlerPrimesEnemyAndSetsBefuddleAndSpellCooldowns(t *testing.T) {
+	withAttackRolls(t, 1, 100)
+	world := state.NewWorld(poisonMonWorld(t, model.ClassInvincible, true))
+	defer world.Close()
+
+	ctx := &Context{ActorID: "player:alice"}
+	status, err := NewPoisonMonHandler(world)(ctx, ResolvedCommand{Args: []string{"고블린"}})
+	if err != nil {
+		t.Fatalf("handler() error = %v", err)
+	}
+	if status != StatusDefault || !strings.Contains(ctx.OutputString(), "고블린의 몸이 중독되었습니다.") {
+		t.Fatalf("status/output = %d/%q, want poison success", status, ctx.OutputString())
+	}
+
+	enemies, err := world.CreatureEnemies("creature:goblin-1")
+	if err != nil {
+		t.Fatalf("CreatureEnemies() error = %v", err)
+	}
+	if len(enemies) != 1 || enemies[0] != "Alice" {
+		t.Fatalf("goblin enemies = %+v, want [Alice]", enemies)
+	}
+	now := time.Now().Unix()
+	for _, key := range []string{"befuddled", "spell"} {
+		if remaining, ready, err := world.UseCreatureCooldown("creature:goblin-1", key, now, 0); err != nil {
+			t.Fatalf("UseCreatureCooldown(%q) error = %v", key, err)
+		} else if ready || remaining <= 0 {
+			t.Fatalf("goblin %s cooldown ready/remaining = %v/%d, want active cooldown", key, ready, remaining)
+		}
+	}
 }

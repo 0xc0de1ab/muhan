@@ -111,6 +111,28 @@ func (m *GroupMemory) RemoveFollower(leader, follower string) bool {
 	return true
 }
 
+// RemoveActor detaches actor from any leader it is following and releases any
+// followers attached to it, matching legacy C uninit_ply() (src/player.c:285-311).
+func (m *GroupMemory) RemoveActor(actor string) {
+	if m == nil || actor == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if oldLeader := strings.TrimSpace(m.following[actor]); oldLeader != "" {
+		delete(m.following, actor)
+		m.removeFollowerLocked(oldLeader, actor)
+	}
+	if followers := m.leaderFollowers[actor]; len(followers) > 0 {
+		for _, follower := range followers {
+			if m.following[follower] == actor {
+				delete(m.following, follower)
+			}
+		}
+		delete(m.leaderFollowers, actor)
+	}
+}
+
 func (m *GroupMemory) removeFollowerLocked(leader, follower string) {
 	if m == nil || m.leaderFollowers == nil {
 		return

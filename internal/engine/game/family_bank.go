@@ -2,7 +2,7 @@ package game
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
@@ -642,12 +642,12 @@ func queueFamilyBankSave(world FamilyBankWorld, playerID model.PlayerID, root mo
 	}); ok {
 		if !playerID.IsZero() {
 			if err := saver.SavePlayer(playerID); err != nil {
-				log.Printf("[PERSIST] ERROR family bank SavePlayer %s: %v", playerID, err)
+				slog.Error(fmt.Sprintf("[PERSIST] ERROR family bank SavePlayer %s: %v", playerID, err))
 			}
 		}
 		if !bankID.IsZero() {
 			if err := saver.SaveBank(bankID); err != nil {
-				log.Printf("[PERSIST] ERROR family bank SaveBank %s: %v", bankID, err)
+				slog.Error(fmt.Sprintf("[PERSIST] ERROR family bank SaveBank %s: %v", bankID, err))
 			}
 		}
 	}

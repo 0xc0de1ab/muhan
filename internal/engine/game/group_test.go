@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 
+	enginecmd "github.com/0xc0de1ab/muhan/internal/engine/command"
+	"github.com/0xc0de1ab/muhan/internal/session"
 	"github.com/0xc0de1ab/muhan/internal/world/model"
 	"github.com/0xc0de1ab/muhan/internal/world/state"
 )
@@ -73,5 +75,49 @@ func TestGroupMembershipSnapshotCreatureSnapshot(t *testing.T) {
 	}
 	if want := []model.CreatureID{"creature:bob", "creature:charlie"}; !slices.Equal(followerIDs, want) {
 		t.Fatalf("CreatureSnapshot() followers = %+v, want %+v", followerIDs, want)
+	}
+}
+
+func TestGroupMemoryRemoveActorAndLoopUnregisterCleanup(t *testing.T) {
+	groups := NewGroupMemory()
+	groups.Follow("player:bob", "player:alice")
+	groups.Follow("player:charlie", "player:alice")
+
+	loop := NewLoop(enginecmd.Dispatcher{}, WithGroupMemory(groups))
+	if err := loop.RegisterSession("s-alice", make(chan session.Command, 1), "player:alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := loop.RegisterSession("s-bob-old", make(chan session.Command, 1), "player:bob"); err != nil {
+		t.Fatal(err)
+	}
+	if err := loop.RegisterSession("s-bob-new", make(chan session.Command, 1), "player:bob"); err != nil {
+		t.Fatal(err)
+	}
+	if err := loop.RegisterSession("s-charlie", make(chan session.Command, 1), "player:charlie"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reconnect takeover (s-bob-old closes while s-bob-new stays active) keeps bob in group.
+	loop.UnregisterSession("s-bob-old")
+	if leader, ok := groups.LeaderOf("player:bob"); !ok || leader != "player:alice" {
+		t.Fatalf("bob leader after duplicate-session close = %q/%v, want player:alice/true", leader, ok)
+	}
+
+	// Full follower disconnect removes bob from alice's followers.
+	loop.UnregisterSession("s-bob-new")
+	if _, ok := groups.LeaderOf("player:bob"); ok {
+		t.Fatal("bob still following alice after disconnect")
+	}
+	if got := groups.FollowersOf("player:alice"); !slices.Equal(got, []string{"player:charlie"}) {
+		t.Fatalf("alice followers = %+v, want [player:charlie]", got)
+	}
+
+	// Leader disconnect disbands remaining followers.
+	loop.UnregisterSession("s-alice")
+	if _, ok := groups.LeaderOf("player:charlie"); ok {
+		t.Fatal("charlie still following disconnected alice")
+	}
+	if got := groups.FollowersOf("player:alice"); len(got) != 0 {
+		t.Fatalf("disconnected alice followers = %+v, want empty", got)
 	}
 }

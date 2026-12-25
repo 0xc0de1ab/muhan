@@ -137,9 +137,9 @@ func roomHasVisibleFleeThreat(world FleeWorld, room model.Room, viewer LookViewe
 		if !ok || creature.RoomID != room.ID || attackCreatureIsPlayer(creature) || creatureHPDead(creature) {
 			continue
 		}
-		if !creatureVisibleInRoomLook(creature, viewer, viewerDetectsInvisible(world, viewer)) {
-			continue
-		}
+		// Match legacy C ply_is_attacking() (src/command1.c:877-893): any living
+		// monster in the room that hates the actor counts as a flee threat even if
+		// it is hidden (MHIDDN) or invisible (MINVIS).
 		enemies, err := world.CreatureEnemies(creature.ID)
 		if err != nil {
 			continue

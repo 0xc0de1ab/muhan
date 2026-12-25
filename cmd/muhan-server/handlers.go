@@ -12,7 +12,11 @@ import (
 )
 
 func serverDispatcher(inputs runtimeInputs) enginecmd.Dispatcher {
-	groupMemory := game.NewGroupMemory()
+	groupMemory := inputs.groupMemory
+	if groupMemory == nil {
+		groupMemory = game.NewGroupMemory()
+	}
+	deathFinalizer := serverMonsterDeathFinalizer(inputs, groupMemory)
 	handlers := commandHandlers(inputs, groupMemory)
 	wrappedHandlers := make(map[string]enginecmd.Handler, len(handlers))
 	for k, h := range handlers {
@@ -21,6 +25,7 @@ func serverDispatcher(inputs runtimeInputs) enginecmd.Dispatcher {
 		wrappedHandlers[k] = func(ctx *enginecmd.Context, resolved enginecmd.ResolvedCommand) (enginecmd.Status, error) {
 			if ctx != nil && ctx.Values != nil {
 				ctx.Values["game.groupMemory"] = groupMemory
+				ctx.Values[enginecmd.ContextDeathFinalizerKey] = enginecmd.AttackDeathFinalizer(deathFinalizer)
 			}
 			// C1: DM 핸들러 또는 '*' 접두 명령은 DM class(13)만 허용
 			if (isDMHandler || resolved.Privileged()) && !serverIsDM(inputs.world, ctx) {
@@ -68,40 +73,7 @@ func commandHandlers(inputs runtimeInputs, optionalGroupMemory ...*game.GroupMem
 	marriageRequests := game.NewMarriageRequests()
 	voteMemory := game.NewVoteMemory()
 	aliasStore := enginecmd.NewFileAliasStore(inputs.summary.Root, world)
-	deathFinalizer := func(ctx *enginecmd.Context, attacker, victim model.Creature) error {
-		killerPlayerID := serverDeathFinalizerPlayerID(ctx, attacker)
-		if inputs.getLoop != nil {
-			if activeLoop := inputs.getLoop(); activeLoop != nil {
-				_, _ = game.HandlePermanentCreatureDeath(activeLoop, killerPlayerID, victim.ID, time.Now().Unix())
-			}
-		}
-		var err error
-		if ctx == nil || ctx.ActorID == "" {
-			_, err = world.FinalizeMonsterDeath(victim.ID)
-			return err
-		}
-		snapshot, ok := groupMemory.Snapshot(ctx.ActorID)
-		if !ok {
-			_, err = world.FinalizeMonsterDeath(victim.ID)
-			serverMarkDeathRewardPlayerDirty(world, killerPlayerID)
-			return err
-		}
-		leaderID, followerIDs, ok := snapshot.CreatureSnapshot(world)
-		if !ok {
-			_, err = world.FinalizeMonsterDeath(victim.ID)
-			serverMarkDeathRewardPlayerDirty(world, killerPlayerID)
-			return err
-		}
-		_, err = world.FinalizeMonsterDeathWithOptions(victim.ID, state.FinalizeMonsterDeathOptions{
-			RewardGroup: state.MonsterDeathRewardGroup{
-				LeaderID:    leaderID,
-				FollowerIDs: followerIDs,
-			},
-		})
-		// B/C: Mark+Queue after combat reward (FinalizeMonsterDeath may have mutated gold/exp)
-		serverMarkDeathRewardPlayerDirty(world, killerPlayerID)
-		return err
-	}
+	deathFinalizer := serverMonsterDeathFinalizer(inputs, groupMemory)
 	attack := enginecmd.NewAttackHandlerWithDeathFinalizer(world, deathFinalizer)
 
 	handlers := map[string]enginecmd.Handler{
@@ -193,7 +165,7 @@ func commandHandlers(inputs runtimeInputs, optionalGroupMemory ...*game.GroupMem
 		"flee":               enginecmd.NewFleeHandler(world, nil),
 		"prt_time":           enginecmd.NewTimeHandlerWithWorld(world, nil),
 		"prepare":            enginecmd.NewPrepareHandler(world),
-		"guard":              enginecmd.NewGuardHandler(world),
+		"guard":              enginecmd.NewGuardHandlerWithDeathFinalizer(world, deathFinalizer),
 		"meditate":           enginecmd.NewMeditateHandler(world, nil),
 		"lion_scream":        enginecmd.NewLionScreamHandlerWithDeathFinalizer(world, deathFinalizer),
 		"haste":              enginecmd.NewHasteHandler(world, nil),
@@ -410,4 +382,41 @@ func (w *marriageSendWorldWrapper) SessionActor(id string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func serverMonsterDeathFinalizer(inputs runtimeInputs, groupMemory *game.GroupMemory) enginecmd.AttackDeathFinalizer {
+	world := inputs.world
+	return func(ctx *enginecmd.Context, attacker, victim model.Creature) error {
+		killerPlayerID := serverDeathFinalizerPlayerID(ctx, attacker)
+		if inputs.getLoop != nil {
+			if activeLoop := inputs.getLoop(); activeLoop != nil {
+				_, _ = game.HandlePermanentCreatureDeath(activeLoop, killerPlayerID, victim.ID, time.Now().Unix())
+			}
+		}
+		var err error
+		if ctx == nil || ctx.ActorID == "" {
+			_, err = world.FinalizeMonsterDeath(victim.ID)
+			return err
+		}
+		snapshot, ok := groupMemory.Snapshot(ctx.ActorID)
+		if !ok {
+			_, err = world.FinalizeMonsterDeath(victim.ID)
+			serverMarkDeathRewardPlayerDirty(world, killerPlayerID)
+			return err
+		}
+		leaderID, followerIDs, ok := snapshot.CreatureSnapshot(world)
+		if !ok {
+			_, err = world.FinalizeMonsterDeath(victim.ID)
+			serverMarkDeathRewardPlayerDirty(world, killerPlayerID)
+			return err
+		}
+		_, err = world.FinalizeMonsterDeathWithOptions(victim.ID, state.FinalizeMonsterDeathOptions{
+			RewardGroup: state.MonsterDeathRewardGroup{
+				LeaderID:    leaderID,
+				FollowerIDs: followerIDs,
+			},
+		})
+		serverMarkDeathRewardPlayerDirty(world, killerPlayerID)
+		return err
+	}
 }

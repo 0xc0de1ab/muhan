@@ -13,7 +13,7 @@ import (
 // legacyClassZoneMaker is defined in dm_placeholders.go
 // model.ClassSubDM is defined in settings.go
 // model.ClassDM is defined in peek.go
-// getActiveSessions is defined in magic_effect_agent4.go
+// getActiveSessions is defined in magic_effect_teleport_summon.go
 
 type DMTeleportWorld interface {
 	Player(model.PlayerID) (model.Player, bool)

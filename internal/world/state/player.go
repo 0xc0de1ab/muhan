@@ -32,8 +32,8 @@ func (w *World) Player(id model.PlayerID) (model.Player, bool) {
 	if w == nil {
 		return model.Player{}, false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	player, ok := w.players[id]
 	if !ok {
@@ -57,10 +57,10 @@ func (w *World) EnsurePlayerBankRoot(playerID model.PlayerID) (model.BankAccount
 		return model.BankAccount{}, model.ObjectInstance{}, fmt.Errorf("ensure player bank root: player id is required")
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
 	player, ok := w.players[playerID]
 	if !ok {
-		w.unlockDomains(true, true, true, true, true, true, true)
+		w.mu.Unlock()
 		return model.BankAccount{}, model.ObjectInstance{}, fmt.Errorf("ensure player bank root: player %q not found", playerID)
 	}
 	ownerName := statePlayerBankOwnerName(player, playerID)
@@ -72,7 +72,7 @@ func (w *World) EnsurePlayerBankRoot(playerID model.PlayerID) (model.BankAccount
 				continue
 			}
 			if root, found := w.objects[objectID]; found {
-				w.unlockDomains(true, true, true, true, true, true, true)
+				w.mu.Unlock()
 				return cloneBankAccount(existing), cloneObject(root), nil
 			}
 		}
@@ -128,7 +128,7 @@ func (w *World) EnsurePlayerBankRoot(playerID model.PlayerID) (model.BankAccount
 	}
 	w.objects[rootID] = root
 	w.banks[bankID] = account
-	w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Unlock()
 
 	w.MarkBankDirty(bankID)
 	return cloneBankAccount(account), cloneObject(root), nil
@@ -167,8 +167,8 @@ func (w *World) MovePlayer(playerID model.PlayerID, exitName string) error {
 	if w == nil {
 		return fmt.Errorf("move player %q: world state is nil", playerID)
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	player, ok := w.players[playerID]
 	if !ok {
@@ -254,8 +254,8 @@ func (w *World) MovePlayerToRoom(playerID model.PlayerID, roomID model.RoomID) e
 		return fmt.Errorf("move player %q to room: room id is required", playerID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	player, ok := w.players[playerID]
 	if !ok {
@@ -320,8 +320,8 @@ func (w *World) SetCreatureClass(creatureID model.CreatureID, class int) (model.
 		return model.Creature{}, fmt.Errorf("set creature %q class: class must be non-negative", creatureID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	creature, ok := w.creatures[creatureID]
 	if !ok {
@@ -350,8 +350,8 @@ func (w *World) PreparePlayerSuicide(playerID model.PlayerID, requestedAt int64)
 		return model.Player{}, model.Creature{}, fmt.Errorf("prepare player suicide: player id is required")
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	player, ok := w.players[playerID]
 	if !ok {
@@ -387,8 +387,8 @@ func (w *World) RollbackPlayerSuicide(playerID model.PlayerID) error {
 		return fmt.Errorf("rollback player suicide: player id is required")
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	player, ok := w.players[playerID]
 	if !ok {
@@ -423,8 +423,8 @@ func (w *World) UpdateFamilyMemberAfterClassChange(name string, class int, daily
 		return nil
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	familyID, family, ok := w.familyByLegacyNumberLocked(dailyExpndMax)
 	if !ok {
@@ -449,8 +449,8 @@ func (w *World) UpdatePlayer(player model.Player) error {
 	if w == nil {
 		return fmt.Errorf("update player: world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	w.players[player.ID] = player
 	return nil
 }
@@ -501,8 +501,8 @@ func (w *World) CreatePlayerCharacter(player model.Player, creature model.Creatu
 		return fmt.Errorf("create player character %q: %w", player.ID, err)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	if _, exists := w.players[player.ID]; exists {
 		return fmt.Errorf("create player character %q: player already exists", player.ID)
@@ -545,8 +545,8 @@ func (w *World) UpdatePlayerTags(playerID model.PlayerID, add []string, remove [
 		return model.Player{}, fmt.Errorf("update player tags: player id is required")
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	player, ok := w.players[playerID]
 	if !ok {

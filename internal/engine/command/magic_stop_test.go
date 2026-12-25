@@ -149,7 +149,7 @@ func TestMagicStopHandlerRejectsInvalidStates(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			handler := NewMagicStopHandler(world, fixedRoll(1))
 
 			ctx := &Context{ActorID: "player:alice"}
@@ -271,7 +271,7 @@ func TestMagicStopHandlerCanBeRegisteredByDispatcher(t *testing.T) {
 	for _, line := range []string{"고블린 혈도봉쇄", "magic_stop 고블린"} {
 		t.Run(line, func(t *testing.T) {
 			world := state.NewWorld(magicStopWorld(t, model.ClassInvincible))
-	defer world.Close()
+			defer world.Close()
 			dispatcher := magicStopDispatcher(t, world, magicStopRolls(t, 1, 100, 1, 1))
 
 			ctx := &Context{ActorID: "player:alice"}
@@ -355,5 +355,30 @@ func magicStopRolls(t *testing.T, rolls ...int) SearchRollFunc {
 			t.Fatalf("scripted magic stop roll %d for range [%d,%d]", value, min, max)
 		}
 		return value
+	}
+}
+
+func TestMagicStopHandlerPrimesMonsterEnemyAggro(t *testing.T) {
+	loaded := magicStopWorld(t, model.ClassInvincible)
+	alice := loaded.Creatures["creature:alice"]
+	alice.Metadata.Tags = append(alice.Metadata.Tags, "SRANGER")
+	loaded.Creatures[alice.ID] = alice
+	world := state.NewWorld(loaded)
+	defer world.Close()
+
+	ctx := &Context{ActorID: "player:alice"}
+	status, err := NewMagicStopHandler(world, magicStopRolls(t, 100))(ctx, ResolvedCommand{Args: []string{"고블린"}})
+	if err != nil {
+		t.Fatalf("handler() error = %v", err)
+	}
+	if status != StatusDefault || !strings.Contains(ctx.OutputString(), "빗나갔습니다.") {
+		t.Fatalf("status/output = %d/%q, want miss message", status, ctx.OutputString())
+	}
+	enemies, err := world.CreatureEnemies("creature:goblin")
+	if err != nil {
+		t.Fatalf("CreatureEnemies() error = %v", err)
+	}
+	if len(enemies) != 1 || enemies[0] != "Alice" {
+		t.Fatalf("goblin enemies = %+v, want [Alice]", enemies)
 	}
 }

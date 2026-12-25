@@ -75,7 +75,7 @@ func TestPowerHandlerRejectsInvalidStates(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			world := state.NewWorld(energySkillWorld(t, tt.class, tt.tags, false))
-	defer world.Close()
+			defer world.Close()
 			if tt.setup != nil {
 				tt.setup(world)
 			}
@@ -201,7 +201,7 @@ func TestAccurateHandlerRejectsInvalidStates(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			world := state.NewWorld(energySkillWorld(t, tt.class, tt.tags, tt.wield))
-	defer world.Close()
+			defer world.Close()
 			if tt.setup != nil {
 				tt.setup(world)
 			}
@@ -382,7 +382,7 @@ func TestAbsorbHandlerRejectsInvalidStates(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			handler := NewAbsorbHandler(world, fixedRoll(1))
 
 			ctx := &Context{ActorID: "player:alice"}

@@ -14,14 +14,27 @@ func (w *World) Creature(id model.CreatureID) (model.Creature, bool) {
 	if w == nil {
 		return model.Creature{}, false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	creature, ok := w.creatures[id]
 	if !ok {
 		return model.Creature{}, false
 	}
 	return cloneCreature(creature), true
+}
+
+// CreatureIsPlayer reports whether the creature exists and is a player,
+// without deep-cloning it. Hot loops that only need this check should use
+// it instead of Creature.
+func (w *World) CreatureIsPlayer(id model.CreatureID) bool {
+	if w == nil {
+		return false
+	}
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	creature, ok := w.creatures[id]
+	return ok && (creature.Kind == model.CreatureKindPlayer || !creature.PlayerID.IsZero())
 }
 
 // GetCreature returns a copy of the creature with id.
@@ -49,17 +62,19 @@ func (w *World) StealCreatureInventoryObject(objectID model.ObjectInstanceID, fr
 		return false, nil
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	object, ok := w.objects[objectID]
 	if !ok {
 		return false, fmt.Errorf("steal object %q: object not found", objectID)
 	}
-	if _, ok := w.creatures[fromCreatureID]; !ok {
+	fromCreature, ok := w.creatures[fromCreatureID]
+	if !ok {
 		return false, fmt.Errorf("steal object %q: source creature %q not found", objectID, fromCreatureID)
 	}
-	if _, ok := w.creatures[toCreatureID]; !ok {
+	toCreature, ok := w.creatures[toCreatureID]
+	if !ok {
 		return false, fmt.Errorf("steal object %q: target creature %q not found", objectID, toCreatureID)
 	}
 	if object.Location.CreatureID != fromCreatureID || (object.Location.Slot != "" && object.Location.Slot != "inventory") {
@@ -78,6 +93,12 @@ func (w *World) StealCreatureInventoryObject(objectID model.ObjectInstanceID, fr
 	w.removeObjectFromHolderLocked(objectID, object.Location)
 	w.objects[objectID] = nextObject
 	w.addObjectToHolderLocked(objectID, location)
+	if !fromCreature.PlayerID.IsZero() {
+		w.MarkPlayerDirty(fromCreature.PlayerID)
+	}
+	if !toCreature.PlayerID.IsZero() {
+		w.MarkPlayerDirty(toCreature.PlayerID)
+	}
 	return true, nil
 }
 
@@ -97,8 +118,8 @@ func (w *World) CloneObjectToCreatureInventory(sourceID model.ObjectInstanceID, 
 		return "", fmt.Errorf("clone object %q: creature id is required", sourceID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	if _, ok := w.objects[sourceID]; !ok {
 		if _, ok := w.prototypeIDFromCloneSourceLocked(sourceID); !ok {
@@ -137,8 +158,8 @@ func (w *World) PurchaseObjectToCreatureInventory(sourceID model.ObjectInstanceI
 		return "", 0, false, fmt.Errorf("purchase object %q: price cannot be negative", sourceID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	if _, ok := w.objects[sourceID]; !ok {
 		if _, ok := w.prototypeIDFromCloneSourceLocked(sourceID); !ok {
@@ -194,8 +215,8 @@ func (w *World) SellObjectFromCreatureInventory(objectID model.ObjectInstanceID,
 		return 0, false, fmt.Errorf("sell object %q: price cannot be negative", objectID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	object, ok := w.objects[objectID]
 	if !ok {
@@ -244,8 +265,8 @@ func (w *World) RepairCreatureInventoryObject(objectID model.ObjectInstanceID, c
 		return 0, false, false, fmt.Errorf("repair object %q: cost cannot be negative", objectID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	object, ok := w.objects[objectID]
 	if !ok {
@@ -298,8 +319,8 @@ func (w *World) DestroyCreatureInventoryObject(objectID model.ObjectInstanceID, 
 		return false, fmt.Errorf("destroy object %q: creature id is required", objectID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	object, ok := w.objects[objectID]
 	if !ok {
@@ -334,14 +355,15 @@ func (w *World) ConsumeCreatureObjectCharge(objectID model.ObjectInstanceID, cre
 		return model.ObjectInstance{}, false, false, fmt.Errorf("consume object %q: creature id is required", objectID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	object, ok := w.objects[objectID]
 	if !ok {
 		return model.ObjectInstance{}, false, false, fmt.Errorf("consume object %q: object not found", objectID)
 	}
-	if _, ok := w.creatures[creatureID]; !ok {
+	creature, ok := w.creatures[creatureID]
+	if !ok {
 		return model.ObjectInstance{}, false, false, fmt.Errorf("consume object %q: creature %q not found", objectID, creatureID)
 	}
 	if object.Location.CreatureID != creatureID {
@@ -360,9 +382,15 @@ func (w *World) ConsumeCreatureObjectCharge(objectID model.ObjectInstanceID, cre
 	if deleteAtZero && charges < 1 {
 		w.removeObjectFromHolderLocked(objectID, object.Location)
 		delete(w.objects, objectID)
+		if !creature.PlayerID.IsZero() {
+			w.MarkPlayerDirty(creature.PlayerID)
+		}
 		return model.ObjectInstance{}, true, true, nil
 	}
 	w.objects[objectID] = object
+	if !creature.PlayerID.IsZero() {
+		w.MarkPlayerDirty(creature.PlayerID)
+	}
 	return cloneObject(object), false, true, nil
 }
 
@@ -383,8 +411,8 @@ func (w *World) TransferCreatureGold(fromID model.CreatureID, toID model.Creatur
 		return 0, 0, false, fmt.Errorf("transfer gold from %q to %q: amount must be positive", fromID, toID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	from, ok := w.creatures[fromID]
 	if !ok {
@@ -438,8 +466,8 @@ func (w *World) PickupMoneyObjectToCreatureGold(objectID model.ObjectInstanceID,
 		return 0, 0, false, fmt.Errorf("pickup money object %q: creature id is required", objectID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	object, ok := w.objects[objectID]
 	if !ok {
@@ -527,8 +555,8 @@ func (w *World) DepositCreatureGoldToObjectValueScaled(creatureID model.Creature
 		return 0, 0, false, false, fmt.Errorf("deposit gold from %q to object %q: amount cannot be negative", creatureID, objectID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	creature, okCreature := w.creatures[creatureID]
 	if !okCreature {
@@ -592,8 +620,8 @@ func (w *World) WithdrawObjectValueToCreatureGoldScaled(objectID model.ObjectIns
 		return 0, 0, false, fmt.Errorf("withdraw gold from object %q to %q: amount cannot be negative", objectID, creatureID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	object, okObject := w.objects[objectID]
 	if !okObject {
@@ -647,14 +675,15 @@ func (w *World) StoreCreatureInventoryObjectInContainer(objectID model.ObjectIns
 		return 0, false, false, fmt.Errorf("store object %q: container id is required", objectID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	object, ok := w.objects[objectID]
 	if !ok {
 		return 0, false, false, fmt.Errorf("store object %q: object not found", objectID)
 	}
-	if _, ok := w.creatures[creatureID]; !ok {
+	creature, ok := w.creatures[creatureID]
+	if !ok {
 		return 0, false, false, fmt.Errorf("store object %q: creature %q not found", objectID, creatureID)
 	}
 	container, ok := w.objects[containerID]
@@ -694,6 +723,9 @@ func (w *World) StoreCreatureInventoryObjectInContainer(objectID model.ObjectIns
 	if !container.Location.RoomID.IsZero() {
 		w.MarkRoomObjectsDirty(container.Location.RoomID)
 	}
+	if !creature.PlayerID.IsZero() {
+		w.MarkPlayerDirty(creature.PlayerID)
+	}
 
 	return newCount, true, false, nil
 }
@@ -714,8 +746,8 @@ func (w *World) TakeContainerObjectToCreatureInventory(objectID model.ObjectInst
 		return 0, false, fmt.Errorf("take object %q from container %q: creature id is required", objectID, containerID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	object, ok := w.objects[objectID]
 	if !ok {
@@ -725,7 +757,8 @@ func (w *World) TakeContainerObjectToCreatureInventory(objectID model.ObjectInst
 	if !ok {
 		return 0, false, fmt.Errorf("take object %q: container %q not found", objectID, containerID)
 	}
-	if _, ok := w.creatures[creatureID]; !ok {
+	creature, ok := w.creatures[creatureID]
+	if !ok {
 		return 0, false, fmt.Errorf("take object %q: creature %q not found", objectID, creatureID)
 	}
 	current := objectCountPropertyOrLenLocked(w, container, "shotsCurrent")
@@ -760,6 +793,9 @@ func (w *World) TakeContainerObjectToCreatureInventory(objectID model.ObjectInst
 	if !container.Location.RoomID.IsZero() {
 		w.MarkRoomObjectsDirty(container.Location.RoomID)
 	}
+	if !creature.PlayerID.IsZero() {
+		w.MarkPlayerDirty(creature.PlayerID)
+	}
 
 	return newCount, true, nil
 }
@@ -777,8 +813,8 @@ func (w *World) SetCreatureStat(creatureID model.CreatureID, key string, value i
 		return fmt.Errorf("set creature %q stat: key is required", creatureID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	creature, ok := w.creatures[creatureID]
 	if !ok {
@@ -810,8 +846,8 @@ func (w *World) SetCreatureProperty(creatureID model.CreatureID, key string, val
 		return model.Creature{}, fmt.Errorf("set creature %q property: key is required", creatureID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	creature, ok := w.creatures[creatureID]
 	if !ok {
@@ -850,8 +886,8 @@ func (w *World) SetCreatureDescription(creatureID model.CreatureID, description 
 		return model.Creature{}, fmt.Errorf("set creature description: creature id is required")
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	creature, ok := w.creatures[creatureID]
 	if !ok {
@@ -887,8 +923,8 @@ func (w *World) RecalculateCreatureAC(creatureID model.CreatureID) (model.Creatu
 		return model.Creature{}, fmt.Errorf("recalculate creature ac: creature id is required")
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	creature, ok := w.creatures[creatureID]
 	if !ok {
@@ -915,8 +951,8 @@ func (w *World) RecalculateCreatureTHACO(creatureID model.CreatureID) (model.Cre
 		return model.Creature{}, fmt.Errorf("recalculate creature thaco: creature id is required")
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	creature, ok := w.creatures[creatureID]
 	if !ok {
@@ -942,8 +978,8 @@ func (w *World) RecalculateCreatureCombatStats(creatureID model.CreatureID) (mod
 		return model.Creature{}, fmt.Errorf("recalculate creature combat stats: creature id is required")
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	creature, ok := w.creatures[creatureID]
 	if !ok {
@@ -980,8 +1016,8 @@ func (w *World) UpdateCreatureFamilyState(creatureID model.CreatureID, familyID 
 		return model.Creature{}, fmt.Errorf("update creature %q family state: boss requires membership", creatureID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	creature, ok := w.creatures[creatureID]
 	if !ok {
@@ -1000,8 +1036,8 @@ func (w *World) UpdateCreatureGold(creatureID model.CreatureID, amount int) (mod
 	if w == nil {
 		return model.Creature{}, fmt.Errorf("update gold: world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	creature, ok := w.creatures[creatureID]
 	if !ok {
 		return model.Creature{}, fmt.Errorf("update gold: creature %q not found", creatureID)
@@ -1022,8 +1058,8 @@ func (w *World) UpdateCreature(creature model.Creature) error {
 	if w == nil {
 		return fmt.Errorf("update creature: world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	w.creatures[creature.ID] = creature
 	return nil
 }
@@ -1106,8 +1142,8 @@ func (w *World) UpdateCreatureMarriageState(creatureID model.CreatureID, marriag
 		marriageID = 0
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	creature, ok := w.creatures[creatureID]
 	if !ok {
@@ -1115,6 +1151,9 @@ func (w *World) UpdateCreatureMarriageState(creatureID model.CreatureID, marriag
 	}
 	updateCreatureMarriageStateLocked(&creature, marriageID, married, pending)
 	w.creatures[creatureID] = creature
+	if !creature.PlayerID.IsZero() {
+		w.MarkPlayerDirty(creature.PlayerID)
+	}
 	return cloneCreature(creature), nil
 }
 
@@ -1478,8 +1517,8 @@ func (w *World) SetCreatureLevel(creatureID model.CreatureID, level int) (model.
 		return model.Creature{}, fmt.Errorf("set creature %q level: level must be non-negative", creatureID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	creature, ok := w.creatures[creatureID]
 	if !ok {
@@ -1491,6 +1530,9 @@ func (w *World) SetCreatureLevel(creatureID model.CreatureID, level int) (model.
 	}
 	creature.Stats["level"] = level
 	w.creatures[creatureID] = creature
+	if !creature.PlayerID.IsZero() {
+		w.MarkPlayerDirty(creature.PlayerID)
+	}
 	return cloneCreature(creature), nil
 }
 
@@ -1507,8 +1549,8 @@ func (w *World) UseCreatureCooldown(creatureID model.CreatureID, key string, now
 	if key == "" {
 		return 0, false, fmt.Errorf("use creature %q cooldown: key is required", creatureID)
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	if _, ok := w.creatures[creatureID]; !ok {
 		return 0, false, fmt.Errorf("use creature %q cooldown %q: creature not found", creatureID, key)
@@ -1547,8 +1589,8 @@ func (w *World) SetCreatureCooldown(creatureID model.CreatureID, key string, now
 		return nil
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	if _, ok := w.creatures[creatureID]; !ok {
 		return fmt.Errorf("set creature %q cooldown %q: creature not found", creatureID, key)
@@ -1579,8 +1621,8 @@ func (w *World) CreatureCooldownExpires(creatureID model.CreatureID, key string)
 		return 0, false, fmt.Errorf("get creature %q cooldown: key is required", creatureID)
 	}
 
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	if _, ok := w.creatures[creatureID]; !ok {
 		return 0, false, fmt.Errorf("get creature %q cooldown %q: creature not found", creatureID, key)
@@ -1603,8 +1645,8 @@ func (w *World) UpdateCreatureTags(creatureID model.CreatureID, add []string, re
 		return model.Creature{}, fmt.Errorf("update creature tags: creature id is required")
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	creature, ok := w.creatures[creatureID]
 	if !ok {
@@ -1612,6 +1654,9 @@ func (w *World) UpdateCreatureTags(creatureID model.CreatureID, add []string, re
 	}
 	creature.Metadata.Tags = addMetadataTags(removeMetadataTags(creature.Metadata.Tags, remove), add)
 	w.creatures[creatureID] = creature
+	if !creature.PlayerID.IsZero() {
+		w.MarkPlayerDirty(creature.PlayerID)
+	}
 	return cloneCreature(creature), nil
 }
 
@@ -1629,8 +1674,8 @@ func (w *World) ApplyCreatureDamage(creatureID model.CreatureID, damage int) (mo
 		return model.Creature{}, 0, false, fmt.Errorf("damage creature %q: damage cannot be negative", creatureID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	creature, ok := w.creatures[creatureID]
 	if !ok {
@@ -1681,8 +1726,8 @@ func (w *World) RecordCreatureDamage(victimID model.CreatureID, attackerID model
 		return nil
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	if _, ok := w.creatures[victimID]; !ok {
 		return fmt.Errorf("record creature damage %q: victim not found", victimID)
@@ -1757,8 +1802,8 @@ func (w *World) FinalizeMonsterDeathWithOptions(creatureID model.CreatureID, opt
 		return false, fmt.Errorf("finalize monster death: creature id is required")
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	creature, ok := w.creatures[creatureID]
 	if !ok {
@@ -1903,12 +1948,8 @@ func (w *World) awardMonsterDeathRewardsLocked(monster model.Creature, options F
 		}
 		attacker.Stats["alignment"] = clampInt(attacker.Stats["alignment"]-monsterAlignment/5, -1000, 1000)
 		w.creatures[attackerID] = attacker
-
-		if w.creatureIsPlayerRewardRecipientLocked(attacker) {
-			if player, ok := w.players[attacker.PlayerID]; ok {
-
-				_ = player
-			}
+		if !attacker.PlayerID.IsZero() {
+			w.MarkPlayerDirty(attacker.PlayerID)
 		}
 	}
 }

@@ -889,8 +889,13 @@ func finalizeTalkCastPlayerDeath(world TalkWorld, player model.Player, target mo
 	if err := deathWorld.SetCreatureStat(target.ID, "mpCurrent", nextMP); err != nil {
 		return err
 	}
-	if _, err := deathWorld.UpdatePlayerTags(player.ID, nil, []string{"PPOISN", "poison", "PDISEA", "disease"}); err != nil {
+	if _, err := deathWorld.UpdatePlayerTags(player.ID, nil, []string{"PPOISN", "poison", "poisoned", "PDISEA", "disease", "diseased"}); err != nil {
 		return err
+	}
+	if tagUpdater, ok := world.(interface {
+		UpdateCreatureTags(model.CreatureID, []string, []string) (model.Creature, error)
+	}); ok && !player.CreatureID.IsZero() {
+		_, _ = tagUpdater.UpdateCreatureTags(player.CreatureID, nil, []string{"PPOISN", "poison", "poisoned", "PDISEA", "disease", "diseased"})
 	}
 	if err := deathWorld.MovePlayerToRoom(player.ID, model.RoomID("room:1008")); err != nil {
 		return err

@@ -11,8 +11,10 @@ import (
 // prototype lookup is needed.
 type stubProficiencyWorld struct{}
 
-func (stubProficiencyWorld) Player(model.PlayerID) (model.Player, bool)      { return model.Player{}, false }
-func (stubProficiencyWorld) Creature(model.CreatureID) (model.Creature, bool) { return model.Creature{}, false }
+func (stubProficiencyWorld) Player(model.PlayerID) (model.Player, bool) { return model.Player{}, false }
+func (stubProficiencyWorld) Creature(model.CreatureID) (model.Creature, bool) {
+	return model.Creature{}, false
+}
 func (stubProficiencyWorld) Object(model.ObjectInstanceID) (model.ObjectInstance, bool) {
 	return model.ObjectInstance{}, false
 }

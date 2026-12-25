@@ -223,7 +223,7 @@ func TestScratchHandlerRejectsInvalidInputs(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := NewScratchHandler(world)(ctx, ResolvedCommand{Args: tt.args, Values: []int64{1}})
@@ -242,7 +242,7 @@ func TestScratchHandlerCanBeRegisteredByDispatcherAliases(t *testing.T) {
 		t.Run(line, func(t *testing.T) {
 			withAttackRolls(t, 2, 2, 2, 2, 2)
 			world := state.NewWorld(finishSkillsWorld(t))
-	defer world.Close()
+			defer world.Close()
 			dispatcher := finishSkillsDispatcher(t, world)
 
 			ctx := &Context{ActorID: "player:alice"}
@@ -612,7 +612,7 @@ func TestSasalHandlerRejectsInvalidInputs(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := NewSasalHandler(world)(ctx, ResolvedCommand{Args: tt.args, Values: []int64{1}})
@@ -772,4 +772,34 @@ func finishSkillsWorld(t *testing.T) *worldload.World {
 		Location:    model.ObjectLocation{CreatureID: "creature:alice", Slot: "inventory"},
 	})
 	return loaded
+}
+
+type scratchSaveTrackingWorld struct {
+	*state.World
+	queued []model.PlayerID
+}
+
+func (w *scratchSaveTrackingWorld) MarkPlayerDirty(playerID model.PlayerID) {
+	w.World.MarkPlayerDirty(playerID)
+}
+
+func (w *scratchSaveTrackingWorld) QueueSave(playerID model.PlayerID, bankID model.BankID) {
+	w.queued = append(w.queued, playerID)
+	w.World.QueueSave(playerID, bankID)
+}
+
+func TestScratchHandlerQueuesPlayerSave(t *testing.T) {
+	withAttackRolls(t, 1, 2, 2, 2, 2)
+	baseWorld := state.NewWorld(finishSkillsWorld(t))
+	defer baseWorld.Close()
+	world := &scratchSaveTrackingWorld{World: baseWorld}
+
+	ctx := &Context{ActorID: "player:alice"}
+	status, err := NewScratchHandler(world)(ctx, ResolvedCommand{Args: []string{"복권"}})
+	if err != nil || status != StatusDefault {
+		t.Fatalf("NewScratchHandler() = (%d, %v), want StatusDefault", status, err)
+	}
+	if len(world.queued) != 1 || world.queued[0] != "player:alice" {
+		t.Fatalf("queued saves = %+v, want [player:alice]", world.queued)
+	}
 }

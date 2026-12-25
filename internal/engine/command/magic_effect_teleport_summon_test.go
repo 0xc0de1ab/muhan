@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	worldload "github.com/0xc0de1ab/muhan/internal/world/load"
 	"github.com/0xc0de1ab/muhan/internal/world/model"
 	"github.com/0xc0de1ab/muhan/internal/world/state"
 )
@@ -169,7 +170,7 @@ func TestApplyMagicTeleportReadsStatAndPropertyBackedResistMagic(t *testing.T) {
 			})
 
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			ctx := &Context{ActorID: "player:alice"}
 			success, err := ApplyMagicTeleport(ctx, world, creatureA, model.ObjectInstance{}, ResolvedCommand{
 				Args: []string{"공간이동", "밥"},
@@ -631,7 +632,7 @@ func TestApplyMagicSummonReadsStatAndPropertyBackedNoSummonFlag(t *testing.T) {
 				Properties:  tc.targetProp,
 			})
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			previousRoll := attackRoll
 			attackRoll = func(min, max int) int { return max }
 			t.Cleanup(func() { attackRoll = previousRoll })
@@ -668,7 +669,7 @@ func TestApplyMagicSummonLegacyFailureOutputs(t *testing.T) {
 		actor.Stats = map[string]int{"mpCurrent": 100}
 		loaded.Creatures[actor.ID] = actor
 		world := state.NewWorld(loaded)
-	defer world.Close()
+		defer world.Close()
 		previousRoll := attackRoll
 		attackRoll = func(min, max int) int { return max }
 		t.Cleanup(func() { attackRoll = previousRoll })
@@ -689,7 +690,7 @@ func TestApplyMagicSummonLegacyFailureOutputs(t *testing.T) {
 		actor.Stats = map[string]int{"mpCurrent": 100}
 		loaded.Creatures[actor.ID] = actor
 		world := state.NewWorld(loaded)
-	defer world.Close()
+		defer world.Close()
 		previousRoll := attackRoll
 		attackRoll = func(min, max int) int { return min }
 		t.Cleanup(func() { attackRoll = previousRoll })
@@ -717,7 +718,7 @@ func TestApplyMagicSummonLegacyFailureOutputs(t *testing.T) {
 		actor.Stats = map[string]int{"mpCurrent": 100}
 		loaded.Creatures[actor.ID] = actor
 		world := state.NewWorld(loaded)
-	defer world.Close()
+		defer world.Close()
 		previousRoll := attackRoll
 		attackRoll = func(min, max int) int { return min }
 		t.Cleanup(func() { attackRoll = previousRoll })
@@ -763,7 +764,7 @@ func TestApplyMagicSummonLegacyFailureOutputs(t *testing.T) {
 			Metadata:    model.Metadata{Tags: []string{"PNOSUM"}},
 		})
 		world := state.NewWorld(loaded)
-	defer world.Close()
+		defer world.Close()
 		previousRoll := attackRoll
 		attackRoll = func(min, max int) int { return max }
 		t.Cleanup(func() { attackRoll = previousRoll })
@@ -817,7 +818,7 @@ func TestApplyMagicSummonLegacyFailureOutputs(t *testing.T) {
 			PlayerID:    "player:bob",
 		})
 		world := state.NewWorld(loaded)
-	defer world.Close()
+		defer world.Close()
 		previousRoll := attackRoll
 		attackRoll = func(min, max int) int { return max }
 		t.Cleanup(func() { attackRoll = previousRoll })
@@ -869,7 +870,7 @@ func TestApplyMagicSummonLegacyFailureOutputs(t *testing.T) {
 			PlayerID:    "player:bob",
 		})
 		world := state.NewWorld(loaded)
-	defer world.Close()
+		defer world.Close()
 		previousRoll := attackRoll
 		attackRoll = func(min, max int) int { return max }
 		t.Cleanup(func() { attackRoll = previousRoll })
@@ -922,7 +923,7 @@ func TestApplyMagicSummonLegacyFailureOutputs(t *testing.T) {
 			PlayerID:    "player:bob",
 		})
 		world := state.NewWorld(loaded)
-	defer world.Close()
+		defer world.Close()
 		previousRoll := attackRoll
 		attackRoll = func(min, max int) int { return max }
 		t.Cleanup(func() { attackRoll = previousRoll })
@@ -977,7 +978,7 @@ func TestApplyMagicSummonLegacyFailureOutputs(t *testing.T) {
 			Stats:       map[string]int{"class": model.ClassDM, "dailyExpndMax": 8},
 		})
 		world := state.NewWorld(loaded)
-	defer world.Close()
+		defer world.Close()
 		previousRoll := attackRoll
 		attackRoll = func(min, max int) int { return max }
 		t.Cleanup(func() { attackRoll = previousRoll })
@@ -1000,6 +1001,104 @@ func TestApplyMagicSummonLegacyFailureOutputs(t *testing.T) {
 		updated, _ := world.Creature(actor.ID)
 		if got := updated.Stats["mpCurrent"]; got != 50 {
 			t.Fatalf("mpCurrent = %d, want C cost before RONFML block", got)
+		}
+	})
+}
+
+func TestMagicHealAndTeleportSummonUseStatsLevelWhenStructLevelZero(t *testing.T) {
+	t.Run("mend potion scales using Stats level", func(t *testing.T) {
+		previousRoll := attackRoll
+		attackRoll = func(min, max int) int { return max }
+		t.Cleanup(func() { attackRoll = previousRoll })
+
+		loaded := worldload.NewWorld()
+		mustAddLookRoom(t, loaded, model.Room{ID: "room:plaza", DisplayName: "광장"})
+		mustAddLookPlayer(t, loaded, model.Player{ID: "player:alice", DisplayName: "Alice", RoomID: "room:plaza", CreatureID: "creature:alice"})
+		actor := model.Creature{
+			ID:          "creature:alice",
+			Kind:        model.CreatureKindPlayer,
+			DisplayName: "Alice",
+			PlayerID:    "player:alice",
+			RoomID:      "room:plaza",
+			Level:       0,
+			Stats:       map[string]int{"level": 100, "hpCurrent": 10, "hpMax": 500},
+		}
+		mustAddLookCreature(t, loaded, actor)
+		mustAddLookPrototype(t, loaded, model.ObjectPrototype{ID: "proto:mend", Kind: model.ObjectKindPotion, DisplayName: "회복단"})
+		potion := model.ObjectInstance{
+			ID:          "obj:mend",
+			PrototypeID: "proto:mend",
+			Location:    model.ObjectLocation{CreatureID: "creature:alice", Slot: "inventory"},
+			Properties:  map[string]string{"type": "6", "magicPower": "19", "shotsCurrent": "1"},
+		}
+		mustAddLookObject(t, loaded, potion)
+		world := state.NewWorld(loaded)
+		defer world.Close()
+
+		ctx := &Context{ActorID: "player:alice"}
+		ok, err := magicEffectMend(ctx, world, actor, potion, ResolvedCommand{Args: []string{"회복단"}})
+		if err != nil || !ok {
+			t.Fatalf("magicEffectMend() = (%v, %v), want true", ok, err)
+		}
+		updated, _ := world.Creature("creature:alice")
+		// With level 100, (100+24)/25 = 4 -> max rollDice(6, 4, 5) = 29 -> hp 39 (level 0 would give 11 -> hp 21).
+		if got := updated.Stats["hpCurrent"]; got != 39 {
+			t.Fatalf("hpCurrent = %d, want 39 (scaled by Stats[level]=100)", got)
+		}
+	})
+
+	t.Run("teleport and summon respect Stats level on minLevel room", func(t *testing.T) {
+		loaded := worldload.NewWorld()
+		mustAddLookRoom(t, loaded, model.Room{
+			ID:          "room:high",
+			DisplayName: "고급방",
+			Properties:  map[string]string{"minLevel": "50"},
+		})
+		mustAddLookRoom(t, loaded, model.Room{ID: "room:other", DisplayName: "외곽"})
+		mustAddLookPlayer(t, loaded, model.Player{ID: "player:alice", DisplayName: "앨리스", RoomID: "room:high", CreatureID: "creature:alice"})
+		actor := model.Creature{
+			ID:          "creature:alice",
+			Kind:        model.CreatureKindPlayer,
+			DisplayName: "앨리스",
+			RoomID:      "room:high",
+			PlayerID:    "player:alice",
+			Level:       0,
+			Metadata:    model.Metadata{Tags: []string{"SSUMMO"}},
+			Stats:       map[string]int{"level": 60, "class": model.ClassMage, "mpCurrent": 100},
+		}
+		mustAddLookCreature(t, loaded, actor)
+		mustAddLookPlayer(t, loaded, model.Player{ID: "player:bob", DisplayName: "밥", RoomID: "room:other", CreatureID: "creature:bob"})
+		mustAddLookCreature(t, loaded, model.Creature{
+			ID:          "creature:bob",
+			Kind:        model.CreatureKindPlayer,
+			DisplayName: "밥",
+			RoomID:      "room:other",
+			PlayerID:    "player:bob",
+			Level:       0,
+			Stats:       map[string]int{"level": 60, "class": model.ClassFighter},
+		})
+		world := state.NewWorld(loaded)
+		defer world.Close()
+
+		previousRoll := attackRoll
+		attackRoll = func(min, max int) int { return max }
+		t.Cleanup(func() { attackRoll = previousRoll })
+		ctx := &Context{
+			ActorID: "player:alice",
+			Values: map[string]any{
+				"game.activeSessions": func() []mockActiveSession {
+					return []mockActiveSession{{ID: "session:bob", ActorID: "player:bob"}}
+				},
+			},
+		}
+
+		ok, err := ApplyMagicSummon(ctx, world, actor, model.ObjectInstance{}, ResolvedCommand{Args: []string{"소환", "밥"}})
+		if err != nil || !ok {
+			t.Fatalf("ApplyMagicSummon() = (%v, %v, out=%q), want success for Stats[level]=60 into minLevel=50", ok, err, ctx.OutputString())
+		}
+		bob, _ := world.Player("player:bob")
+		if bob.RoomID != "room:high" {
+			t.Fatalf("bob.RoomID = %q, want room:high", bob.RoomID)
 		}
 	})
 }

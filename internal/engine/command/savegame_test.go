@@ -135,6 +135,88 @@ func TestSaveGameHandlerCallsOptionalSink(t *testing.T) {
 	}
 }
 
+func TestSaveGameHandlerSkipsMissingBankAndSavesExistingBank(t *testing.T) {
+	worldNoBank := &saveGamePersistenceStub{
+		player: model.Player{ID: "player:alice", DisplayName: "Alice", CreatureID: "creature:alice"},
+		creature: model.Creature{
+			ID:    "creature:alice",
+			Stats: map[string]int{"class": model.ClassBarbarian, "level": 20},
+		},
+		banks: map[model.BankID]model.BankAccount{},
+	}
+	handler := NewSaveGameHandler()
+	ctx := &Context{
+		ActorID: "player:alice",
+		Values:  map[string]any{"game.world": worldNoBank},
+	}
+	if _, err := handler(ctx, ResolvedCommand{}); err != nil {
+		t.Fatalf("handler() error = %v", err)
+	}
+	if len(worldNoBank.savedBanks) != 0 || len(worldNoBank.dirtyBanks) != 0 {
+		t.Fatalf("without bank account: savedBanks=%+v dirtyBanks=%+v, want empty", worldNoBank.savedBanks, worldNoBank.dirtyBanks)
+	}
+	if len(worldNoBank.savedPlayers) != 1 || worldNoBank.savedPlayers[0] != "player:alice" {
+		t.Fatalf("savedPlayers = %+v, want [player:alice]", worldNoBank.savedPlayers)
+	}
+
+	// Now with an existing player bank under display name.
+	worldNoBank.banks["bank:player:Alice"] = model.BankAccount{ID: "bank:player:Alice", OwnerName: "Alice"}
+	ctx2 := &Context{
+		ActorID: "player:alice",
+		Values:  map[string]any{"game.world": worldNoBank},
+	}
+	if _, err := handler(ctx2, ResolvedCommand{}); err != nil {
+		t.Fatalf("handler() with bank error = %v", err)
+	}
+	if len(worldNoBank.savedBanks) != 1 || worldNoBank.savedBanks[0] != "bank:player:Alice" {
+		t.Fatalf("savedBanks = %+v, want [bank:player:Alice]", worldNoBank.savedBanks)
+	}
+}
+
+type saveGamePersistenceStub struct {
+	player       model.Player
+	creature     model.Creature
+	banks        map[model.BankID]model.BankAccount
+	savedPlayers []model.PlayerID
+	savedBanks   []model.BankID
+	dirtyBanks   []model.BankID
+}
+
+func (w *saveGamePersistenceStub) Player(id model.PlayerID) (model.Player, bool) {
+	if id == w.player.ID {
+		return w.player, true
+	}
+	return model.Player{}, false
+}
+
+func (w *saveGamePersistenceStub) Creature(id model.CreatureID) (model.Creature, bool) {
+	if id == w.creature.ID {
+		return w.creature, true
+	}
+	return model.Creature{}, false
+}
+
+func (w *saveGamePersistenceStub) Bank(id model.BankID) (model.BankAccount, bool) {
+	acc, ok := w.banks[id]
+	return acc, ok
+}
+
+func (w *saveGamePersistenceStub) SavePlayer(id model.PlayerID) error {
+	w.savedPlayers = append(w.savedPlayers, id)
+	return nil
+}
+
+func (w *saveGamePersistenceStub) SaveBank(id model.BankID) error {
+	w.savedBanks = append(w.savedBanks, id)
+	return nil
+}
+
+func (w *saveGamePersistenceStub) MarkPlayerDirty(model.PlayerID) {}
+
+func (w *saveGamePersistenceStub) MarkBankDirty(id model.BankID) {
+	w.dirtyBanks = append(w.dirtyBanks, id)
+}
+
 type saveGameMessageWorldStub struct {
 	player   model.Player
 	creature model.Creature

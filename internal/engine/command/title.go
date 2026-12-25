@@ -2,7 +2,7 @@ package command
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 
 	"github.com/0xc0de1ab/muhan/internal/persist/legacykr"
@@ -66,7 +66,7 @@ func NewSetTitleHandler(root string, world TitleWorld) Handler {
 			w.QueueSave(playerID, "")
 		} else if saver, ok := world.(interface{ SavePlayer(model.PlayerID) error }); ok {
 			if err := saver.SavePlayer(playerID); err != nil {
-				log.Printf("[PERSIST] ERROR title SavePlayer %s: %v", playerID, err)
+				slog.Error(fmt.Sprintf("[PERSIST] ERROR title SavePlayer %s: %v", playerID, err))
 			}
 		}
 		return StatusDefault, nil
@@ -114,7 +114,7 @@ func NewClearTitleHandler(root string, world TitleWorld) Handler {
 			w.QueueSave(playerID, "")
 		} else if saver, ok := world.(interface{ SavePlayer(model.PlayerID) error }); ok {
 			if err := saver.SavePlayer(playerID); err != nil {
-				log.Printf("[PERSIST] ERROR clear title SavePlayer %s: %v", playerID, err)
+				slog.Error(fmt.Sprintf("[PERSIST] ERROR clear title SavePlayer %s: %v", playerID, err))
 			}
 		}
 		return StatusDefault, nil

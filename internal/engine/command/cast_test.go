@@ -1980,3 +1980,93 @@ func useSpellFailRoll(t *testing.T, roll int) {
 		spellFailRandIntn = previous
 	})
 }
+
+func TestOffensiveSpellAndMagicEffectKillInvokeContextDeathFinalizerAndRecordXP(t *testing.T) {
+	useMaxMagicEffectRoll(t)
+	useSpellFailRoll(t, 0)
+
+	// 1. Cast offensive spell kill invokes ContextDeathFinalizerKey.
+	loaded := castWorld(t, "room:start", 50)
+	loaded.Creatures["creature:goblin"] = model.Creature{
+		ID:          "creature:goblin",
+		Kind:        model.CreatureKindMonster,
+		DisplayName: "고블린",
+		RoomID:      "room:start",
+		Stats:       map[string]int{"hpCurrent": 1, "hpMax": 10, "experience": 500},
+	}
+	r := loaded.Rooms["room:start"]
+	r.CreatureIDs = append(r.CreatureIDs, "creature:goblin")
+	loaded.Rooms["room:start"] = r
+	alice := loaded.Creatures["creature:alice"]
+	alice.Metadata.Tags = append(alice.Metadata.Tags, "SHURTS")
+	alice.Stats["intelligence"] = 20
+	loaded.Creatures["creature:alice"] = alice
+
+	w := state.NewWorld(loaded)
+	defer w.Close()
+
+	var finalized []model.CreatureID
+	ctx := &Context{
+		ActorID: "player:alice",
+		Values: map[string]any{
+			ContextDeathFinalizerKey: AttackDeathFinalizer(func(_ *Context, _ model.Creature, victim model.Creature) error {
+				finalized = append(finalized, victim.ID)
+				_, err := w.FinalizeMonsterDeath(victim.ID)
+				return err
+			}),
+		},
+	}
+	if _, err := NewCastHandler(w, nil)(ctx, ResolvedCommand{Args: []string{"삭풍", "고블린"}}); err != nil {
+		t.Fatalf("cast handler error = %v", err)
+	}
+	if len(finalized) != 1 || finalized[0] != "creature:goblin" {
+		t.Fatalf("cast death finalizer called for %+v, want [creature:goblin] (out=%q)", finalized, ctx.OutputString())
+	}
+
+	// 2. magicEffectApplyDamage (scroll/wand damage) records XP damage and invokes ContextDeathFinalizerKey.
+	loaded2 := castWorld(t, "room:start", 50)
+	loaded2.Creatures["creature:goblin2"] = model.Creature{
+		ID:          "creature:goblin2",
+		Kind:        model.CreatureKindMonster,
+		DisplayName: "고블린",
+		RoomID:      "room:start",
+		Stats:       map[string]int{"hpCurrent": 1, "hpMax": 1, "experience": 500},
+	}
+	r2 := loaded2.Rooms["room:start"]
+	r2.CreatureIDs = append(r2.CreatureIDs, "creature:goblin2")
+	loaded2.Rooms["room:start"] = r2
+	w2 := state.NewWorld(loaded2)
+	defer w2.Close()
+
+	var finalized2 []model.CreatureID
+	ctx2 := &Context{
+		ActorID: "player:alice",
+		Values: map[string]any{
+			ContextDeathFinalizerKey: AttackDeathFinalizer(func(_ *Context, _ model.Creature, victim model.Creature) error {
+				finalized2 = append(finalized2, victim.ID)
+				_, err := w2.FinalizeMonsterDeath(victim.ID)
+				return err
+			}),
+		},
+	}
+	actor2, _ := w2.Creature("creature:alice")
+	ok, err := magicEffectApplyDamage(
+		ctx2,
+		w2,
+		actor2,
+		model.ObjectInstance{ID: "obj:wand", Properties: map[string]string{"type": "8"}},
+		ResolvedCommand{Args: []string{"삭풍", "고블린"}},
+		2,
+		magicEffectDamageDice{nDice: 1, sDice: 4, pDice: 5},
+	)
+	if err != nil || !ok {
+		t.Fatalf("magicEffectApplyDamage() = %v, %v, want true, nil", ok, err)
+	}
+	if len(finalized2) != 1 || finalized2[0] != "creature:goblin2" {
+		t.Fatalf("magicEffect death finalizer called for %+v, want [creature:goblin2]", finalized2)
+	}
+	afterAlice, _ := w2.Creature("creature:alice")
+	if got := afterAlice.Stats["experience"]; got != 500 {
+		t.Fatalf("alice experience after wand kill = %d, want 500", got)
+	}
+}

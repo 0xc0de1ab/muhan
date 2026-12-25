@@ -214,7 +214,7 @@ func TestPicklockHandlerRejectsInvalidAttemptsWithoutMutation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			world := state.NewWorld(exitControlWorld(t))
-	defer world.Close()
+			defer world.Close()
 			if tt.setup != nil {
 				tt.setup(t, world)
 			}
@@ -249,7 +249,7 @@ func TestExitControlHandlerRejectsInvalidActionsWithoutMutation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			world := state.NewWorld(exitControlWorld(t))
-	defer world.Close()
+			defer world.Close()
 			dispatcher := exitControlDispatcher(t, world)
 			ctx := &Context{ActorID: "player:alice"}
 			if _, err := dispatcher.DispatchLine(ctx, tt.line); err != nil {
@@ -316,7 +316,7 @@ func TestExitControlHandlersBroadcastLikeLegacy(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			world := state.NewWorld(exitControlWorld(t))
-	defer world.Close()
+			defer world.Close()
 			roll := tt.roll
 			if roll == nil {
 				roll = func(int, int) int { return 1 }

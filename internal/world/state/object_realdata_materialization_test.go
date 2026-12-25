@@ -25,14 +25,14 @@ func TestRealDataORENCHPrototypeRawFlagMaterializesAndSurvivesPlayerRestart(t *t
 	dbRoot := t.TempDir()
 	runtime.SetDBRoot(dbRoot)
 
-	runtime.rLockDomains(true, true, true, true, true, true, true)
+	runtime.mu.RLock()
 	detected := runtime.objectHasRandomEnchantLocked(model.ObjectInstance{
 		ID:          "object:real-data-orench-detection",
 		PrototypeID: protoID,
 		Quantity:    1,
 		Location:    model.ObjectLocation{CreatureID: creatureID, Slot: "inventory"},
 	})
-	runtime.rUnlockDomains(true, true, true, true, true, true, true)
+	runtime.mu.RUnlock()
 	if !detected {
 		t.Fatalf("real prototype %s has raw ORENCH flag but state did not recognize it", protoID)
 	}
@@ -97,9 +97,9 @@ func TestRealDataDMCreateObjectFromPrototypeHonorsRawORENCHFlag(t *testing.T) {
 		t.Fatalf("created location = %+v, want creature %s", instance.Location, creatureID)
 	}
 
-	runtime.rLockDomains(true, true, true, true, true, true, true)
+	runtime.mu.RLock()
 	detected := runtime.objectHasRandomEnchantLocked(instance)
-	runtime.rUnlockDomains(true, true, true, true, true, true, true)
+	runtime.mu.RUnlock()
 	if !detected {
 		t.Fatalf("DM-created real prototype %s lost raw ORENCH detection", protoID)
 	}

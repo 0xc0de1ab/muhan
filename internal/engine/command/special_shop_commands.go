@@ -130,6 +130,7 @@ func NewBurnHandlerWithRoot(world BurnWorld, root string) Handler {
 		if err := world.SetCreatureCooldown(creature.ID, burnCooldownKey, now, 3); err != nil {
 			return StatusDefault, err
 		}
+		queueShopPlayerSave(world, playerID)
 		return StatusDefault, nil
 	}
 }

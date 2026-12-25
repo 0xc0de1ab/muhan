@@ -232,7 +232,7 @@ func tickPlayer(world UpdatePlyWorld, playerID model.PlayerID, creatureID model.
 		class := creatureClass(c)
 
 		ill := false
-		if creatureHasAnyFlag(c, "PPOISN", "poison") || creatureHasAnyFlag(c, "PDISEA", "disease") {
+		if creatureHasAnyFlag(c, "PPOISN", "poison", "poisoned") || creatureHasAnyFlag(c, "PDISEA", "disease", "diseased") {
 			ill = true
 		}
 
@@ -288,7 +288,7 @@ func tickPlayer(world UpdatePlyWorld, playerID model.PlayerID, creatureID model.
 			_ = world.SetCreatureStat(c.ID, "mpCurrent", newMp)
 
 		} else if !roomHasAnyFlag(room, "RPHARM", "harm") && ill {
-			if creatureHasAnyFlag(c, "PPOISN", "poison") {
+			if creatureHasAnyFlag(c, "PPOISN", "poison", "poisoned") {
 				_ = world.WriteToSession(sessionID, ansiCode(c, 5)+ansiCode(c, 31)+"\n독이 당신의 핏줄로 스며듭니다."+ansiCode(c, 37)+ansiCode(c, 0), false)
 				damage := mrand(1, hpMax/20) - legacyStatBonus(con)
 				if damage < 1 {
@@ -307,7 +307,7 @@ func tickPlayer(world UpdatePlyWorld, playerID model.PlayerID, creatureID model.
 					return handlePlayerDeath(world, playerID, c, room)
 				}
 			}
-			if creatureHasAnyFlag(c, "PDISEA", "disease") {
+			if creatureHasAnyFlag(c, "PDISEA", "disease", "diseased") {
 				_ = world.WriteToSession(sessionID, ansiCode(c, 5)+ansiCode(c, 31)+"\n병이 당신의 마음을 잠식합니다."+ansiCode(c, 0), false)
 				_ = world.SetCreatureCooldown(c.ID, "attack", t, int64(dice(1, 6, 3)))
 				_ = world.WriteToSession(sessionID, ansiCode(c, 34)+"몸이 피로해 집니다.\n"+ansiCode(c, 37)+ansiCode(c, 0), false)
@@ -354,7 +354,7 @@ func tickPlayer(world UpdatePlyWorld, playerID model.PlayerID, creatureID model.
 			c, _ = world.Creature(creatureID)
 			hpCur = creatureStat(c, "hpCurrent")
 
-			if creatureHasAnyFlag(c, "PPOISN", "poison") {
+			if creatureHasAnyFlag(c, "PPOISN", "poison", "poisoned") {
 				_ = world.WriteToSession(sessionID, ansiCode(c, 5)+ansiCode(c, 31)+"\n독이 당신의 핏줄로 스며듭니다."+ansiCode(c, 0)+ansiCode(c, 37), false)
 				damage := mrand(1, 4) - legacyStatBonus(con)
 				if damage < 1 {
@@ -368,7 +368,7 @@ func tickPlayer(world UpdatePlyWorld, playerID model.PlayerID, creatureID model.
 				}
 			}
 
-			if creatureHasAnyFlag(c, "PDISEA", "disease") {
+			if creatureHasAnyFlag(c, "PDISEA", "disease", "diseased") {
 				_ = world.WriteToSession(sessionID, ansiCode(c, 5)+ansiCode(c, 31)+"\n병이 당신의 마음을 잠식합니다."+ansiCode(c, 0), false)
 				_ = world.SetCreatureCooldown(c.ID, "attack", t, int64(dice(1, 6, 3)))
 				_ = world.WriteToSession(sessionID, ansiCode(c, 34)+"\n당신은 신경질적으로 됩니다."+ansiCode(c, 0), false)
@@ -539,13 +539,13 @@ func handlePlayerDeath(world UpdatePlyWorld, playerID model.PlayerID, c model.Cr
 			return err
 		}
 
-		if _, err := world.UpdatePlayerTags(playerID, nil, []string{"PPOISN", "poison", "PDISEA", "disease"}); err != nil {
+		if _, err := world.UpdatePlayerTags(playerID, nil, []string{"PPOISN", "poison", "poisoned", "PDISEA", "disease", "diseased"}); err != nil {
 			return err
 		}
 		if tagUpdater, ok := world.(interface {
 			UpdateCreatureTags(model.CreatureID, []string, []string) (model.Creature, error)
 		}); ok {
-			_, _ = tagUpdater.UpdateCreatureTags(c.ID, nil, []string{"PPOISN", "poison", "PDISEA", "disease"})
+			_, _ = tagUpdater.UpdateCreatureTags(c.ID, nil, []string{"PPOISN", "poison", "poisoned", "PDISEA", "disease", "diseased"})
 		}
 
 		if err := world.MovePlayerToRoom(playerID, model.RoomID("room:1008")); err != nil {
@@ -1578,7 +1578,7 @@ func updateStatusExpirations(world UpdatePlyWorld, playerID model.PlayerID, crea
 		}
 	}
 
-	level := creatureStat(c, "level")
+	level := updatePlyCreatureLevel(c)
 
 	checkExpiry := func(tag string, defaultDur int64, onExpire func() error) error {
 		if !creatureHasAnyFlag(c, tag) {
@@ -2347,8 +2347,16 @@ func computeAC(c model.Creature, world UpdatePlyWorld) int {
 	return ac
 }
 
+func updatePlyCreatureLevel(c model.Creature) int {
+	level := c.Level
+	if statLevel := creatureStat(c, "level"); statLevel > level {
+		level = statLevel
+	}
+	return level
+}
+
 func computeTHACO(c model.Creature, world UpdatePlyWorld) int {
-	level := creatureStat(c, "level")
+	level := updatePlyCreatureLevel(c)
 	n := (level + 3) / 4
 	if n > 20 {
 		n = 19

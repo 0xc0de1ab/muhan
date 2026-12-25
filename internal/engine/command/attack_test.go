@@ -985,6 +985,31 @@ func TestAttackDamageAddsUnarmedLevelBonusForBarbarianAndAboveInvincible(t *test
 	}
 }
 
+// TestAttackDamageUnarmedFallbackUsesStatsLevel guards the bare-handed fallback
+// (no dice, no strength bonus) for a character whose level lives only in
+// Stats["level"]: it must hit for that level, not for 1.
+func TestAttackDamageUnarmedFallbackUsesStatsLevel(t *testing.T) {
+	withAttackRolls(t, 30, 100, 100)
+	loaded := attackTestWorld(t)
+	alice := loaded.Creatures["creature:alice"]
+	alice.Equipment = nil
+	alice.Level = 0
+	alice.Stats["level"] = 9
+	loaded.Creatures[alice.ID] = alice
+	world := state.NewWorld(loaded)
+	defer world.Close()
+
+	attacker, _ := world.Creature("creature:alice")
+	victim, _ := world.Creature("creature:goblin-1")
+	damage, hit := attackDamage(world, attacker, victim)
+	if !hit {
+		t.Fatal("attackDamage() hit = false, want true")
+	}
+	if damage != 9 {
+		t.Fatalf("attackDamage() damage = %d, want 9", damage)
+	}
+}
+
 func TestAttackDamageOmitsWeaponProficiencyForMageAndCleric(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -1446,6 +1471,118 @@ func withAttackRolls(t *testing.T, rolls ...int) {
 	}
 	t.Cleanup(func() {
 		attackRoll = previous
+	})
+}
+
+func TestAttackHandlerCanTargetHiddenMonsterByName(t *testing.T) {
+	withAttackRolls(t, 30, 100, 100, 100)
+	loaded := attackTestWorld(t)
+	goblin := loaded.Creatures["creature:goblin-1"]
+	goblin.Metadata.Tags = append(goblin.Metadata.Tags, "MHIDDN", "hidden")
+	loaded.Creatures["creature:goblin-1"] = goblin
+
+	invis := model.Creature{
+		ID:          "creature:invis-1",
+		Kind:        model.CreatureKindMonster,
+		DisplayName: "유령",
+		RoomID:      "room:arena",
+		Metadata:    model.Metadata{Tags: []string{"MINVIS", "invisible"}},
+		Stats:       map[string]int{"hpCurrent": 10, "hpMax": 10},
+	}
+	mustAddLookCreature(t, loaded, invis)
+
+	world := state.NewWorld(loaded)
+	defer world.Close()
+	dispatcher := attackTestDispatcher(t, world)
+
+	// Hidden monster (MHIDDN) can be attacked directly by name (legacy C find_crt).
+	ctx := &Context{ActorID: "player:alice"}
+	if _, err := dispatcher.DispatchLine(ctx, "고블린 때려"); err != nil {
+		t.Fatalf("DispatchLine(hidden) error = %v", err)
+	}
+	if got := ctx.OutputString(); !strings.Contains(got, "고블린에게 4만큼의 피해") {
+		t.Fatalf("hidden attack output = %q, want hit damage", got)
+	}
+
+	// Invisible monster (MINVIS) still cannot be targeted without PDINVI.
+	world2 := state.NewWorld(loaded)
+	defer world2.Close()
+	dispatcher2 := attackTestDispatcher(t, world2)
+	ctxInvis := &Context{ActorID: "player:alice"}
+	if _, err := dispatcher2.DispatchLine(ctxInvis, "유령 때려"); err != nil {
+		t.Fatalf("DispatchLine(invis) error = %v", err)
+	}
+	if got := ctxInvis.OutputString(); !strings.Contains(got, "그런것은 보이지 않습니다.") {
+		t.Fatalf("invis attack output = %q, want not-found", got)
+	}
+}
+
+func TestAttackSpentWieldAndShatterRecalculateTHACOAndClearEquipTags(t *testing.T) {
+	t.Run("spent wield clears OWEARS/OWHELD and recalculates THACO", func(t *testing.T) {
+		loaded := attackTestWorld(t)
+		alice := loaded.Creatures["creature:alice"]
+		alice.Level = 1
+		alice.Stats["class"] = model.ClassFighter
+		alice.Stats["level"] = 1
+		loaded.Creatures[alice.ID] = alice
+		sword := loaded.Objects["object:sword"]
+		sword.Metadata.Tags = []string{"worn", "OWEARS", "held", "OWHELD"}
+		sword.Properties = map[string]string{"shotsCurrent": "0", "adjustment": "5", "type": "1"}
+		loaded.Objects[sword.ID] = sword
+		world := state.NewWorld(loaded)
+		defer world.Close()
+		if _, err := world.RecalculateCreatureTHACO("creature:alice"); err != nil {
+			t.Fatal(err)
+		}
+		before, _ := world.Creature("creature:alice")
+		dispatcher := attackTestDispatcher(t, world)
+
+		ctx := &Context{ActorID: "player:alice"}
+		if _, err := dispatcher.DispatchLine(ctx, "고블린 때려"); err != nil {
+			t.Fatalf("DispatchLine() error = %v", err)
+		}
+		after, _ := world.Creature("creature:alice")
+		if after.Stats["thaco"] != before.Stats["thaco"]+5 {
+			t.Fatalf("thaco before/after spent wield = %d/%d, want +5 worse", before.Stats["thaco"], after.Stats["thaco"])
+		}
+		broken, _ := world.Object("object:sword")
+		if hasAnyNormalizedFlag(broken.Metadata.Tags, "worn", "OWEARS", "held", "OWHELD") {
+			t.Fatalf("broken weapon tags = %+v, want equip flags cleared", broken.Metadata.Tags)
+		}
+	})
+
+	t.Run("critical shatter recalculates THACO", func(t *testing.T) {
+		withAttackRolls(t, 30, 1, 3, 50)
+		loaded := attackTestWorld(t)
+		alice := loaded.Creatures["creature:alice"]
+		alice.Level = 1
+		alice.Stats["class"] = model.ClassFighter
+		alice.Stats["level"] = 1
+		alice.Stats["proficiency/1"] = 1024
+		loaded.Creatures[alice.ID] = alice
+		goblin := loaded.Creatures["creature:goblin-1"]
+		goblin.Stats["hpCurrent"] = 50
+		goblin.Stats["hpMax"] = 50
+		loaded.Creatures[goblin.ID] = goblin
+		swordProto := loaded.ObjectPrototypes["prototype:sword"]
+		swordProto.Properties = map[string]string{"pDice": "4", "type": "1", "adjustment": "4", "OALCRT": "1"}
+		loaded.ObjectPrototypes[swordProto.ID] = swordProto
+		world := state.NewWorld(loaded)
+		defer world.Close()
+		if _, err := world.RecalculateCreatureTHACO("creature:alice"); err != nil {
+			t.Fatal(err)
+		}
+		before, _ := world.Creature("creature:alice")
+		dispatcher := attackTestDispatcher(t, world)
+
+		ctx := &Context{ActorID: "player:alice"}
+		if _, err := dispatcher.DispatchLine(ctx, "고블린 때려"); err != nil {
+			t.Fatalf("DispatchLine() error = %v", err)
+		}
+		after, _ := world.Creature("creature:alice")
+		if after.Stats["thaco"] <= before.Stats["thaco"] {
+			t.Fatalf("thaco before/after shatter = %d/%d, want worse after losing +4 sword", before.Stats["thaco"], after.Stats["thaco"])
+		}
 	})
 }
 

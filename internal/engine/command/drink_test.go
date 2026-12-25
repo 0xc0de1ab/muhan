@@ -944,3 +944,65 @@ func appendDescription(data []byte, desc []byte) []byte {
 	data = appendInt32(data, len(desc))
 	return append(data, desc...)
 }
+
+type drinkSaveTrackingWorld struct {
+	*state.World
+	saved []model.PlayerID
+}
+
+func (w *drinkSaveTrackingWorld) SavePlayer(playerID model.PlayerID) error {
+	w.saved = append(w.saved, playerID)
+	return w.World.SavePlayer(playerID)
+}
+
+func TestDrinkSpecialStatPotionRecalculatesACTHACOAndSavesPlayer(t *testing.T) {
+	loaded := drinkWorld(t, "room:tavern", "0", "0")
+	creature := loaded.Creatures["creature:alice"]
+	creature.Level = 8
+	creature.Stats = map[string]int{
+		"class": model.ClassFighter, "level": 8,
+		"strength": 10, "intelligence": 10, "piety": 10, "constitution": 10, "dexterity": 10,
+	}
+	loaded.Creatures[creature.ID] = creature
+	potion := loaded.Objects["object:potion"]
+	potion.Metadata.Tags = []string{"specialItem"}
+	potion.Properties["pDice"] = "4"
+	loaded.Objects[potion.ID] = potion
+
+	baseWorld := state.NewWorld(loaded)
+	defer baseWorld.Close()
+	baseWorld.SetDBRoot(t.TempDir())
+	acCalls := 0
+	thacoCalls := 0
+	baseWorld.RecalculateACFunc = func(id model.CreatureID) error {
+		if id == "creature:alice" {
+			acCalls++
+		}
+		return nil
+	}
+	baseWorld.RecalculateTHACOFunc = func(id model.CreatureID) error {
+		if id == "creature:alice" {
+			thacoCalls++
+		}
+		return nil
+	}
+	world := &drinkSaveTrackingWorld{World: baseWorld}
+
+	ctx := &Context{ActorID: "player:alice"}
+	status, err := NewDrinkHandler(world, nil)(ctx, ResolvedCommand{Args: []string{"치료"}})
+	if err != nil {
+		t.Fatalf("handler() error = %v", err)
+	}
+	if status != StatusDefault {
+		t.Fatalf("status = %d, want StatusDefault", status)
+	}
+	if acCalls != 1 || thacoCalls != 1 {
+		t.Fatalf("recalc calls = (AC:%d, THACO:%d), want (1, 1)", acCalls, thacoCalls)
+	}
+	if len(world.saved) != 1 || world.saved[0] != "player:alice" {
+		t.Fatalf("saved players = %+v, want [player:alice]", world.saved)
+	}
+	if _, ok := baseWorld.Object("object:potion"); ok {
+		t.Fatal("special potion still exists after save")
+	}
+}

@@ -529,3 +529,52 @@ func containsBurnObjectID(ids []model.ObjectInstanceID, target model.ObjectInsta
 	}
 	return false
 }
+
+type burnSaveTrackingWorld struct {
+	*state.World
+	queued []model.PlayerID
+}
+
+func (w *burnSaveTrackingWorld) MarkPlayerDirty(playerID model.PlayerID) {
+	w.World.MarkPlayerDirty(playerID)
+}
+
+func (w *burnSaveTrackingWorld) QueueSave(playerID model.PlayerID, bankID model.BankID) {
+	w.queued = append(w.queued, playerID)
+	w.World.QueueSave(playerID, bankID)
+}
+
+func TestBurnHandlerQueuesPlayerSave(t *testing.T) {
+	withLegacyBurnRoll(t, func(min, max int) int { return max })
+	loaded := worldload.NewWorld()
+	mustAddLookRoom(t, loaded, model.Room{ID: "room:02000", DisplayName: "들판"})
+	mustAddLookPlayer(t, loaded, model.Player{ID: "player:alice", DisplayName: "Alice", CreatureID: "creature:alice", RoomID: "room:02000"})
+	mustAddLookCreature(t, loaded, model.Creature{
+		ID:          "creature:alice",
+		Kind:        model.CreatureKindPlayer,
+		DisplayName: "Alice",
+		PlayerID:    "player:alice",
+		RoomID:      "room:02000",
+		Inventory:   model.ObjectRefList{ObjectIDs: []model.ObjectInstanceID{"obj:junk"}},
+		Stats:       map[string]int{"gold": 0, "experience": 0},
+	})
+	mustAddLookPrototype(t, loaded, model.ObjectPrototype{ID: "proto:junk", Kind: model.ObjectKindMisc, DisplayName: "나무가지"})
+	mustAddLookObject(t, loaded, model.ObjectInstance{
+		ID:          "obj:junk",
+		PrototypeID: "proto:junk",
+		Location:    model.ObjectLocation{CreatureID: "creature:alice", Slot: "inventory"},
+	})
+
+	baseWorld := state.NewWorld(loaded)
+	defer baseWorld.Close()
+	world := &burnSaveTrackingWorld{World: baseWorld}
+
+	ctx := &Context{ActorID: "player:alice"}
+	status, err := NewBurnHandler(world)(ctx, ResolvedCommand{Args: []string{"나무가지"}})
+	if err != nil || status != StatusDefault {
+		t.Fatalf("NewBurnHandler() = (%d, %v), want StatusDefault", status, err)
+	}
+	if len(world.queued) != 1 || world.queued[0] != "player:alice" {
+		t.Fatalf("queued saves = %+v, want [player:alice]", world.queued)
+	}
+}

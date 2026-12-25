@@ -108,7 +108,7 @@ func TestTrackHandlerRejectsClassAndBlindActor(t *testing.T) {
 			alice.Metadata.Tags = tt.tags
 			loaded.Creatures[alice.ID] = alice
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			handler := newTrackHandler(world, fixedRoll(1))
 
 			ctx := &Context{ActorID: "player:alice"}

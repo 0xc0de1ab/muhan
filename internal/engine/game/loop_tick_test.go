@@ -7,6 +7,8 @@ import (
 
 	enginecmd "github.com/0xc0de1ab/muhan/internal/engine/command"
 	"github.com/0xc0de1ab/muhan/internal/session"
+	worldload "github.com/0xc0de1ab/muhan/internal/world/load"
+	"github.com/0xc0de1ab/muhan/internal/world/model"
 	"github.com/0xc0de1ab/muhan/internal/world/state"
 )
 
@@ -213,6 +215,44 @@ func TestLoopWithWorldWiresDefaultPursueAfterMove(t *testing.T) {
 
 	if world.PursueAfterMoveFunc == nil {
 		t.Fatal("WithWorld did not wire a default PursueAfterMoveFunc; synchronous monster pursuit stays disabled")
+	}
+}
+
+// TestLoopPeriodicFlushSurvivesSkippedTickAndOldDirtyMark guards the periodic
+// persistence trigger: it must fire once periodicFlushInterval has elapsed even
+// when no tick lands on an exact multiple of 300s, and it must still save an
+// entry that was marked dirty more than 600s earlier.
+func TestLoopPeriodicFlushSurvivesSkippedTickAndOldDirtyMark(t *testing.T) {
+	root := t.TempDir()
+	src := worldload.NewWorld()
+	playerID := model.PlayerID("player:alice")
+	src.Players[playerID] = model.Player{ID: playerID, DisplayName: "alice"}
+	world := state.NewWorld(src)
+	defer world.Close()
+	world.SetDBRoot(root)
+	world.MarkPlayerDirty(playerID) // stamped with the wall clock
+
+	loop := NewLoop(enginecmd.Dispatcher{Registry: testRegistry(t)}, WithWorld(world))
+	saved := func() bool {
+		t.Helper()
+		world.FlushSaveQueue() // the flush runs on the background saver
+		_, ok, err := state.LoadPlayer(root, playerID)
+		if err != nil {
+			t.Fatalf("LoadPlayer() error = %v", err)
+		}
+		return ok
+	}
+
+	// Well past the dirty mark, and never on a multiple of 300.
+	base := (time.Now().Unix()/300)*300 + 3000 + 7
+	loop.TickAt(base)
+	loop.TickAt(base + periodicFlushInterval - 1)
+	if saved() {
+		t.Fatal("player flushed before the flush interval elapsed")
+	}
+	loop.TickAt(base + periodicFlushInterval + 1)
+	if !saved() {
+		t.Fatal("dirty player not flushed once the flush interval elapsed")
 	}
 }
 

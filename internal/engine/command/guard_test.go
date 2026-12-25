@@ -205,7 +205,7 @@ func TestGuardHandlerInvalidRemoteStatesDoNotStartCooldown(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := NewGuardHandlerWithRoll(world, fixedRoll(1))(ctx, ResolvedCommand{Args: tt.args, Values: []int64{1, 1}})
 			if err != nil {
@@ -247,7 +247,7 @@ func TestGuardHandlerCanBeRegisteredByDispatcherAliases(t *testing.T) {
 	for _, line := range []string{"동 Bob 엄호", "엄호 동 Bob", "guard 동 Bob"} {
 		t.Run(line, func(t *testing.T) {
 			world := state.NewWorld(guardWorld(t, model.ClassRanger, 50))
-	defer world.Close()
+			defer world.Close()
 			dispatcher := guardDispatcher(t, world)
 
 			ctx := &Context{ActorID: "player:alice"}

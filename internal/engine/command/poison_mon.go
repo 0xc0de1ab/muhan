@@ -2,6 +2,7 @@ package command
 
 import (
 	"fmt"
+	"math/rand"
 	"time"
 
 	"github.com/0xc0de1ab/muhan/internal/krtext"
@@ -69,6 +70,7 @@ func NewPoisonMonHandlerWithDeathFinalizer(world PoisonMonWorld, finalizer Attac
 			ctx.WriteString(renderPleaseWait(remaining))
 			return StatusDefault, nil
 		}
+		advancedCombatPrimeMonsterTarget(world, victim.ID, actor.ID)
 
 		actorName := attackCreatureName(actor)
 		victimName := attackCreatureName(victim)
@@ -86,10 +88,16 @@ func NewPoisonMonHandlerWithDeathFinalizer(world PoisonMonWorld, finalizer Attac
 			return StatusDefault, err
 		}
 
-		if attackRoll(20, 100) > chance {
-			return StatusDefault, nil
+		if attackRoll(20, 100) <= chance {
+			dead, err := poisonMonApplyImmediateDamage(ctx, world, room.ID, actor, victim, finalizer)
+			if err != nil || dead {
+				return StatusDefault, err
+			}
 		}
-		return poisonMonApplyImmediateDamage(ctx, world, room.ID, actor, victim, finalizer)
+		if err := poisonMonApplyBefuddleCooldowns(world, actor, victim, now); err != nil {
+			return StatusDefault, err
+		}
+		return StatusDefault, nil
 	}
 }
 
@@ -173,7 +181,7 @@ func poisonMonApplyImmediateDamage(
 	actor model.Creature,
 	victim model.Creature,
 	finalizer AttackDeathFinalizer,
-) (Status, error) {
+) (bool, error) {
 	damage := poisonMonDamage(actor, victim)
 	applied := 0
 	dead := false
@@ -181,10 +189,10 @@ func poisonMonApplyImmediateDamage(
 		var err error
 		_, applied, dead, err = world.ApplyCreatureDamage(victim.ID, damage)
 		if err != nil {
-			return StatusDefault, err
+			return false, err
 		}
 		if err := world.RecordCreatureDamage(victim.ID, actor.ID, applied); err != nil {
-			return StatusDefault, err
+			return false, err
 		}
 	}
 
@@ -193,16 +201,36 @@ func poisonMonApplyImmediateDamage(
 	victimObject := victimName + krtext.Particle(victimName, '3')
 	ctx.WriteString(fmt.Sprintf("%s 중독을 시켜서 %d의 피해를 입혔습니다.\n", victimObject, applied))
 	if err := roomBroadcast(ctx, roomID, fmt.Sprintf("%s%s %s 중독을 시켜서 %d의 피해를 입혔습니다.\n", actorName, krtext.Particle(actorName, '1'), victimObject, applied)); err != nil {
-		return StatusDefault, err
+		return false, err
 	}
 	if !dead {
-		return StatusDefault, nil
+		return false, nil
 	}
 	if err := finalizeMonsterDeathWithOptionalFinalizer(ctx, world, finalizer, actor, victim); err != nil {
-		return StatusDefault, err
+		return true, err
 	}
 	ctx.WriteString("\n당신은 " + victimName + krtext.Particle(victimName, '3') + " 죽였습니다.")
-	return StatusDefault, roomBroadcast(ctx, roomID, "\n"+actorName+krtext.Particle(actorName, '1')+" "+victimName+krtext.Particle(victimName, '3')+" 죽였습니다.")
+	return true, roomBroadcast(ctx, roomID, "\n"+actorName+krtext.Particle(actorName, '1')+" "+victimName+krtext.Particle(victimName, '3')+" 죽였습니다.")
+}
+
+func poisonMonApplyBefuddleCooldowns(world PoisonMonWorld, actor model.Creature, victim model.Creature, now int64) error {
+	setter, ok := world.(interface {
+		SetCreatureCooldown(model.CreatureID, string, int64, int64) error
+	})
+	if !ok {
+		return nil
+	}
+	dur := legacyStatBonus(creatureStat(actor, "dexterity"))*2 + (rand.Intn(6) + 1) + (rand.Intn(6) + 1)
+	if attackCreatureHasFlag(victim, "MRMAGI", "MRBEFD", "resistMagic", "magicResist") {
+		dur = 3
+	} else if dur < 5 {
+		dur = 5
+	}
+	if err := setter.SetCreatureCooldown(victim.ID, "befuddled", now, int64(dur)); err != nil {
+		return err
+	}
+	spellDur := minInt(9, dur)
+	return setter.SetCreatureCooldown(victim.ID, "spell", now, int64(spellDur))
 }
 
 func poisonMonDamage(actor model.Creature, victim model.Creature) int {

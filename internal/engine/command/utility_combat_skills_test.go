@@ -134,7 +134,7 @@ func TestChangHandlerRejectsInvalidStates(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			if tt.setup != nil {
 				tt.setup(world)
 			}
@@ -427,7 +427,7 @@ func TestChoiHandlerRejectsInvalidStates(t *testing.T) {
 			loaded := utilityCombatWorld(t, model.ClassRanger, legacyObjectMissile)
 			tt.mutate(loaded)
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := NewChoiHandler(world)(ctx, ResolvedCommand{})
 			if err != nil {
@@ -522,7 +522,7 @@ func TestRmBlind2HandlerRejectsInvalidStates(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := NewRmBlind2Handler(world)(ctx, ResolvedCommand{Args: tt.args})
 			if err != nil {
@@ -599,7 +599,7 @@ func TestUtilityCombatSkillHandlersCanBeRegisteredByDispatcherAliases(t *testing
 				withAttackRolls(t, tt.rolls...)
 			}
 			world := state.NewWorld(tt.loaded(t))
-	defer world.Close()
+			defer world.Close()
 			dispatcher := utilityCombatSkillDispatcher(t, world)
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := dispatcher.DispatchLine(ctx, tt.line)

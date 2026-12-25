@@ -159,7 +159,7 @@ func TestKickHandlerRejectsInvalidInputs(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			handler := NewKickHandler(world)
 
 			ctx := &Context{ActorID: "player:alice"}

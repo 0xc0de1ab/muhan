@@ -677,7 +677,7 @@ func magicEffectApplyBasicOffensiveDamage(
 		// monsters were left in the room at 0 HP with no reward.
 		if !target.hasPlayer {
 			if finalizer, ok := world.(magicKillFinalizeWorld); ok {
-				if _, err := finalizer.FinalizeMonsterDeath(updatedTarget.ID); err != nil {
+				if err := finalizeMonsterDeathWithOptionalFinalizer(ctx, finalizer, nil, actor, updatedTarget); err != nil {
 					return false, err
 				}
 			}

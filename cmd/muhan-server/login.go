@@ -159,7 +159,19 @@ func (m *serverLoginManager) recordFailureLocked(key loginAttemptKey) {
 	}
 }
 
+// HandleLine processes one login line to completion, hashing passwords on the
+// calling goroutine.
 func (m *serverLoginManager) HandleLine(ctx context.Context, id session.ID, line string) (game.UnauthenticatedLineResult, error) {
+	result, err := m.handleLineDeferred(ctx, id, line)
+	if err != nil || result.Deferred == nil {
+		return result, err
+	}
+	return result.Deferred()()
+}
+
+// handleLineDeferred is HandleLine for the game loop: password hashing comes
+// back as Deferred work so the loop can run it off its own goroutine.
+func (m *serverLoginManager) handleLineDeferred(ctx context.Context, id session.ID, line string) (game.UnauthenticatedLineResult, error) {
 	if m == nil {
 		return game.UnauthenticatedLineResult{}, errors.New("login manager is nil")
 	}
@@ -220,31 +232,36 @@ func (m *serverLoginManager) HandleLine(ctx context.Context, id session.ID, line
 		storedHash := legacyPasswordHash(m.world, player)
 		m.mu.Unlock()
 
-		// Perform CPU-intensive password verify outside the lock (W-5)
-		verified := legacycrypt.Verify(line, storedHash)
-		var newHash string
-		var rehashed bool
-		if verified && !legacycrypt.IsBcryptHash(storedHash) {
-			if nh, err := legacycrypt.HashBcrypt(line); err == nil {
-				newHash = nh
-				rehashed = true
+		// Perform CPU-intensive password verify outside the lock and off the
+		// game loop (W-5); only the completion touches login or world state.
+		return game.UnauthenticatedLineResult{Deferred: func() game.UnauthenticatedCompletion {
+			verified := legacycrypt.Verify(line, storedHash)
+			var newHash string
+			var rehashed bool
+			if verified && !legacycrypt.IsBcryptHash(storedHash) {
+				if nh, err := legacycrypt.HashBcrypt(line); err == nil {
+					newHash = nh
+					rehashed = true
+				}
 			}
-		}
 
-		m.mu.Lock()
-		if attemptKey.target != "" {
-			if m.inFlight[attemptKey] <= 1 {
-				delete(m.inFlight, attemptKey)
-			} else {
-				m.inFlight[attemptKey]--
+			return func() (game.UnauthenticatedLineResult, error) {
+				m.mu.Lock()
+				if attemptKey.target != "" {
+					if m.inFlight[attemptKey] <= 1 {
+						delete(m.inFlight, attemptKey)
+					} else {
+						m.inFlight[attemptKey]--
+					}
+				}
+				login, exists := m.sessions[id]
+				if !exists || login.step != serverLoginPassword {
+					m.mu.Unlock()
+					return game.UnauthenticatedLineResult{}, fmt.Errorf("login session expired during verification")
+				}
+				return m.handlePasswordAfterVerify(id, login, line, verified, rehashed, newHash)
 			}
-		}
-		login, exists := m.sessions[id]
-		if !exists || login.step != serverLoginPassword {
-			m.mu.Unlock()
-			return game.UnauthenticatedLineResult{}, fmt.Errorf("login session expired during verification")
-		}
-		return m.handlePasswordAfterVerify(id, login, line, verified, rehashed, newHash)
+		}}, nil
 
 	case serverLoginCreatePassword:
 		passwordLen := legacyCreatePasswordByteLen(line)
@@ -258,19 +275,24 @@ func (m *serverLoginManager) HandleLine(ctx context.Context, id session.ID, line
 		}
 		m.mu.Unlock()
 
-		// Perform CPU-intensive bcrypt generation outside the lock (W-5)
-		hash, err := legacycrypt.HashBcrypt(line)
-		if err != nil {
-			return game.UnauthenticatedLineResult{}, err
-		}
+		// Perform CPU-intensive bcrypt generation outside the lock and off the
+		// game loop (W-5); only the completion touches login or world state.
+		return game.UnauthenticatedLineResult{Deferred: func() game.UnauthenticatedCompletion {
+			hash, err := legacycrypt.HashBcrypt(line)
 
-		m.mu.Lock()
-		login, exists := m.sessions[id]
-		if !exists || login.step != serverLoginCreatePassword {
-			m.mu.Unlock()
-			return game.UnauthenticatedLineResult{}, fmt.Errorf("login session expired during hashing")
-		}
-		return m.handleCreatePasswordAfterHash(id, login, line, hash)
+			return func() (game.UnauthenticatedLineResult, error) {
+				if err != nil {
+					return game.UnauthenticatedLineResult{}, err
+				}
+				m.mu.Lock()
+				login, exists := m.sessions[id]
+				if !exists || login.step != serverLoginCreatePassword {
+					m.mu.Unlock()
+					return game.UnauthenticatedLineResult{}, fmt.Errorf("login session expired during hashing")
+				}
+				return m.handleCreatePasswordAfterHash(id, login, line, hash)
+			}
+		}}, nil
 
 	default:
 		defer m.mu.Unlock()
@@ -600,6 +622,10 @@ func (m *serverLoginManager) loginSuccessResult(player model.Player, remoteHost 
 }
 
 func (m *serverLoginManager) loginSuccessResultWithExtra(player model.Player, remoteHost string, extra string) (game.UnauthenticatedLineResult, error) {
+	if m != nil && m.world != nil && !player.CreatureID.IsZero() {
+		_ = m.world.RecalculateAC(player.CreatureID)
+		_ = m.world.RecalculateTHACO(player.CreatureID)
+	}
 	steps := m.loginPostLoadSteps(player, remoteHost)
 	if extra != "" {
 		steps = append(steps, serverLoginPostLoadStep{kind: serverLoginPostLoadStepMessage, content: extra})

@@ -121,7 +121,7 @@ func TestInvincibleKickHandlerRejectsInvalidInputsOutput(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := NewInvincibleKickHandler(world)(ctx, ResolvedCommand{Args: tt.args})
 			if err != nil {
@@ -536,7 +536,7 @@ func TestOneKillHandlerRejectsInvalidInputs(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := NewOneKillHandler(world)(ctx, ResolvedCommand{Args: tt.args})
 			if err != nil {
@@ -652,4 +652,29 @@ func invincibleAttackWorld(t *testing.T) *worldload.World {
 		Location:    model.ObjectLocation{CreatureID: "creature:alice", Slot: "wield"},
 	})
 	return loaded
+}
+
+func TestOneKillHandlerAwardsWeaponProficiencyOnHit(t *testing.T) {
+	withAttackRolls(t, 1, 1)
+	loaded := invincibleAttackWorld(t)
+	alice := loaded.Creatures["creature:alice"]
+	alice.Metadata.Tags = []string{"SASSASSIN"}
+	loaded.Creatures[alice.ID] = alice
+	goblin := loaded.Creatures["creature:goblin"]
+	goblin.Stats["hpCurrent"] = 500
+	goblin.Stats["hpMax"] = 500
+	goblin.Stats["experience"] = 1000
+	loaded.Creatures[goblin.ID] = goblin
+	world := state.NewWorld(loaded)
+	defer world.Close()
+
+	ctx := &Context{ActorID: "player:alice"}
+	status, err := NewOneKillHandler(world)(ctx, ResolvedCommand{Args: []string{"고블린"}})
+	if err != nil || status != StatusDefault {
+		t.Fatalf("NewOneKillHandler() = (%d, %v), want StatusDefault", status, err)
+	}
+	updatedAlice, _ := world.Creature("creature:alice")
+	if got := updatedAlice.Properties["proficiency/sharp"]; got == "" || got == "0" {
+		t.Fatalf("Properties[proficiency/sharp] = %q, want > 0 after landed one_kill", got)
+	}
 }

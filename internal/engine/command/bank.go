@@ -2,7 +2,7 @@ package command
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"math"
 	"strings"
 
@@ -274,10 +274,10 @@ func NewBankWithdrawHandler(world BankWorld) Handler {
 			w.QueueSave(viewer.PlayerID, bankID)
 		} else {
 			if err := world.SaveBank(bankID); err != nil {
-				log.Printf("[PERSIST] ERROR bank withdraw SaveBank %s: %v", bankID, err)
+				slog.Error(fmt.Sprintf("[PERSIST] ERROR bank withdraw SaveBank %s: %v", bankID, err))
 			}
 			if err := world.SavePlayer(viewer.PlayerID); err != nil {
-				log.Printf("[PERSIST] ERROR bank withdraw SavePlayer %s: %v", viewer.PlayerID, err)
+				slog.Error(fmt.Sprintf("[PERSIST] ERROR bank withdraw SavePlayer %s: %v", viewer.PlayerID, err))
 			}
 		}
 
@@ -684,12 +684,12 @@ func queueBankObjectSave(world BankWorld, playerID model.PlayerID, bankID model.
 	}
 	if !bankID.IsZero() {
 		if err := world.SaveBank(bankID); err != nil {
-			log.Printf("[PERSIST] ERROR bank object SaveBank %s: %v", bankID, err)
+			slog.Error(fmt.Sprintf("[PERSIST] ERROR bank object SaveBank %s: %v", bankID, err))
 		}
 	}
 	if !playerID.IsZero() {
 		if err := world.SavePlayer(playerID); err != nil {
-			log.Printf("[PERSIST] ERROR bank object SavePlayer %s: %v", playerID, err)
+			slog.Error(fmt.Sprintf("[PERSIST] ERROR bank object SavePlayer %s: %v", playerID, err))
 		}
 	}
 }

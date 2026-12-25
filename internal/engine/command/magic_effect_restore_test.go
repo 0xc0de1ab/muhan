@@ -588,3 +588,48 @@ func TestMagicEffectRestorePotionRejectsMissingTargetBeforeLookup(t *testing.T) 
 		t.Fatalf("output = %q, want %q", got, want)
 	}
 }
+
+func TestApplyMagicPowerEffectRestorePotionForwardsObject(t *testing.T) {
+	// Regression for Bug #16: applyMagicPowerEffect(magicPowerRestore) passed an
+	// empty ObjectInstance{}, making 도력수박스 (type=6, magicPower=9) behave as a
+	// spell cast and fail for every non-Caretaker class (Lv 1-100 & Invincible).
+	loaded := castWorld(t, "room:dojo", 5)
+	alice := loaded.Creatures["creature:alice"]
+	alice.Stats["class"] = model.ClassFighter
+	alice.Stats["hpCurrent"] = 10
+	alice.Stats["hpMax"] = 50
+	alice.Stats["mpCurrent"] = 5
+	alice.Stats["mpMax"] = 50
+	loaded.Creatures[alice.ID] = alice
+	runtime := state.NewWorld(loaded)
+	defer runtime.Close()
+
+	previous := attackRoll
+	attackRoll = func(min, max int) int {
+		if min == 1 && max == 100 {
+			return 10 // < 60 -> MP restore succeeds
+		}
+		return min
+	}
+	defer func() { attackRoll = previous }()
+
+	potion := model.ObjectInstance{
+		ID:         "object:mp-box",
+		Properties: map[string]string{"type": "6", "magicPower": "9"},
+	}
+	ctx := &Context{ActorID: "player:alice"}
+	ok, err := applyMagicPowerEffect(ctx, runtime, alice, potion, ResolvedCommand{}, magicPowerRestore, false)
+	if err != nil {
+		t.Fatalf("applyMagicPowerEffect error = %v", err)
+	}
+	if !ok {
+		t.Fatalf("applyMagicPowerEffect ok = false (out=%q), want true for restore potion", ctx.OutputString())
+	}
+	if !strings.Contains(ctx.OutputString(), "도력이 충만합니다") {
+		t.Fatalf("output = %q, want potion restore message", ctx.OutputString())
+	}
+	updated, _ := runtime.Creature("creature:alice")
+	if got := updated.Stats["mpCurrent"]; got != 50 {
+		t.Fatalf("mpCurrent = %d, want 50", got)
+	}
+}

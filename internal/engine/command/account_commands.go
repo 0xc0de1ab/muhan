@@ -114,21 +114,23 @@ type passwdState struct {
 }
 
 func (s *passwdState) currentPassword(ctx *Context, line string) (Status, error) {
-	if !legacycrypt.Verify(line, s.hash) {
-		ClearPendingLineHandler(ctx)
-		ctx.WriteString("암호가 틀렸습니다.\n")
-		ctx.WriteString("암호가 변경되지 않았습니다.\n")
-		return StatusDefault, nil
-	}
-	// Re-hash legacy DES password to bcrypt on successful verification.
-	if !legacycrypt.IsBcryptHash(s.hash) {
-		accountRehashBcrypt(s.world, s.sink, s.creature.ID, s.playerID, line)
-	}
-	ctx.WriteString("\n새 암호를 입력하십시요: ")
-	if !SetPendingLineHandler(ctx, s.newPasswordLine) {
-		return StatusDefault, fmt.Errorf("암호 변경 상태를 계속할 수 없습니다")
-	}
-	return StatusDoPrompt, nil
+	return DeferWork(ctx, func() DeferredCompletion {
+		verified, rehash := accountVerifyPassword(line, s.hash)
+		return func(ctx *Context) (Status, error) {
+			if !verified {
+				ClearPendingLineHandler(ctx)
+				ctx.WriteString("암호가 틀렸습니다.\n")
+				ctx.WriteString("암호가 변경되지 않았습니다.\n")
+				return StatusDefault, nil
+			}
+			accountStoreRehash(s.world, s.sink, s.creature.ID, s.playerID, rehash)
+			ctx.WriteString("\n새 암호를 입력하십시요: ")
+			if !SetPendingLineHandler(ctx, s.newPasswordLine) {
+				return StatusDefault, fmt.Errorf("암호 변경 상태를 계속할 수 없습니다")
+			}
+			return StatusDoPrompt, nil
+		}
+	})
 }
 
 func (s *passwdState) newPasswordLine(ctx *Context, line string) (Status, error) {
@@ -162,25 +164,29 @@ func (s *passwdState) confirmPasswordLine(ctx *Context, line string) (Status, er
 		return StatusDefault, nil
 	}
 
-	hash, err := legacycrypt.HashBcrypt(line)
-	if err != nil {
-		ctx.WriteString("암호 변경 기능을 사용할 수 없습니다.\n")
-		ctx.WriteString("암호가 변경되지 않았습니다.\n")
-		return StatusDefault, nil
-	}
-	if _, err := s.world.SetCreatureProperty(s.creature.ID, legacyPasswordHashProperty, hash); err != nil {
-		return StatusDefault, err
-	}
-	if s.sink != nil {
-		if err := s.sink.SavePassword(ctx, s.playerID, hash); err != nil {
-			return StatusDefault, err
-		}
-	} else {
-		accountQueuePlayerSave(s.world, s.playerID)
-	}
+	return DeferWork(ctx, func() DeferredCompletion {
+		hash, err := legacycrypt.HashBcrypt(line)
+		return func(ctx *Context) (Status, error) {
+			if err != nil {
+				ctx.WriteString("암호 변경 기능을 사용할 수 없습니다.\n")
+				ctx.WriteString("암호가 변경되지 않았습니다.\n")
+				return StatusDefault, nil
+			}
+			if _, err := s.world.SetCreatureProperty(s.creature.ID, legacyPasswordHashProperty, hash); err != nil {
+				return StatusDefault, err
+			}
+			if s.sink != nil {
+				if err := s.sink.SavePassword(ctx, s.playerID, hash); err != nil {
+					return StatusDefault, err
+				}
+			} else {
+				accountQueuePlayerSave(s.world, s.playerID)
+			}
 
-	ctx.WriteString("암호가 변경되었습니다.\n")
-	return StatusDefault, nil
+			ctx.WriteString("암호가 변경되었습니다.\n")
+			return StatusDefault, nil
+		}
+	})
 }
 
 type PlayerAlias struct {
@@ -597,20 +603,22 @@ type suicideState struct {
 }
 
 func (s *suicideState) passwordLine(ctx *Context, line string) (Status, error) {
-	if !legacycrypt.Verify(line, s.hash) {
-		ClearPendingLineHandler(ctx)
-		ctx.WriteString("암호가 틀립니다.\n삭제되지 않았습니다.")
-		return StatusDefault, nil
-	}
-	// Re-hash legacy DES password to bcrypt on successful verification.
-	if !legacycrypt.IsBcryptHash(s.hash) {
-		accountRehashBcrypt(s.world, nil, s.creatureID, s.playerID, line)
-	}
-	ctx.WriteString("찐짜로? (찐짜로/뻥으로)")
-	if !SetPendingLineHandler(ctx, s.confirmLine) {
-		return StatusDefault, fmt.Errorf("자살 확인 상태를 계속할 수 없습니다")
-	}
-	return StatusDoPrompt, nil
+	return DeferWork(ctx, func() DeferredCompletion {
+		verified, rehash := accountVerifyPassword(line, s.hash)
+		return func(ctx *Context) (Status, error) {
+			if !verified {
+				ClearPendingLineHandler(ctx)
+				ctx.WriteString("암호가 틀립니다.\n삭제되지 않았습니다.")
+				return StatusDefault, nil
+			}
+			accountStoreRehash(s.world, nil, s.creatureID, s.playerID, rehash)
+			ctx.WriteString("찐짜로? (찐짜로/뻥으로)")
+			if !SetPendingLineHandler(ctx, s.confirmLine) {
+				return StatusDefault, fmt.Errorf("자살 확인 상태를 계속할 수 없습니다")
+			}
+			return StatusDoPrompt, nil
+		}
+	})
 }
 
 func (s *suicideState) confirmLine(ctx *Context, line string) (Status, error) {
@@ -735,15 +743,26 @@ func cloneAliases(aliases []PlayerAlias) []PlayerAlias {
 	return slices.Clone(aliases)
 }
 
-// accountRehashBcrypt transparently upgrades a legacy DES password hash to
-// bcrypt. It is called after a successful DES password verification. Errors
-// are silently ignored so that a re-hash failure never blocks the user.
-func accountRehashBcrypt(world PasswordWorld, sink PasswordSink, creatureID model.CreatureID, playerID model.PlayerID, password string) {
-	if world == nil {
-		return
+// accountVerifyPassword checks password against hash and, when it matches a
+// legacy DES hash, also computes the bcrypt hash to replace it with. It is pure
+// CPU work, so it may run off the game loop (see DeferWork).
+func accountVerifyPassword(password string, hash string) (verified bool, rehash string) {
+	if !legacycrypt.Verify(password, hash) {
+		return false, ""
 	}
-	newHash, err := legacycrypt.HashBcrypt(password)
-	if err != nil {
+	if !legacycrypt.IsBcryptHash(hash) {
+		// A re-hash failure never blocks the user: rehash just stays empty.
+		rehash, _ = legacycrypt.HashBcrypt(password)
+	}
+	return true, rehash
+}
+
+// accountStoreRehash transparently upgrades a legacy DES password hash to the
+// bcrypt newHash from accountVerifyPassword; an empty newHash means there is
+// nothing to upgrade. Errors are silently ignored so that a re-hash failure
+// never blocks the user.
+func accountStoreRehash(world PasswordWorld, sink PasswordSink, creatureID model.CreatureID, playerID model.PlayerID, newHash string) {
+	if world == nil || newHash == "" {
 		return
 	}
 	if _, err := world.SetCreatureProperty(creatureID, legacyPasswordHashProperty, newHash); err != nil {

@@ -2,7 +2,7 @@ package command
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 
 	"github.com/0xc0de1ab/muhan/internal/krtext"
@@ -117,7 +117,7 @@ func NewStudyHandler(world StudyWorld) Handler {
 			w.QueueSave(playerID, "")
 		} else if saver, ok := world.(interface{ SavePlayer(model.PlayerID) error }); ok {
 			if err := saver.SavePlayer(playerID); err != nil {
-				log.Printf("[PERSIST] ERROR study SavePlayer %s: %v", playerID, err)
+				slog.Error(fmt.Sprintf("[PERSIST] ERROR study SavePlayer %s: %v", playerID, err))
 			}
 		}
 

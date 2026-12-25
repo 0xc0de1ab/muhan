@@ -383,3 +383,56 @@ func TestTrainHandlerTransitionsLevel100ToInvincibleLikeLegacy(t *testing.T) {
 		t.Fatalf("tags = %+v, want SFIGHTER", creature.Metadata.Tags)
 	}
 }
+
+func TestAdvancementRecalculatesTHACOAndAC(t *testing.T) {
+	// 1. Level-up from Lv 1 to Lv 20 via NewTrainHandler immediately lowers THAC0 and recalculates AC.
+	loaded := trainWorld(t, []string{"train", "trainingBit5", "trainingBit6"}, model.ClassFighter, 1, 100000, 100000)
+	crt := loaded.Creatures["creature:alice"]
+	crt.Stats["constitution"] = 13
+	crt.Stats["dexterity"] = 13
+	crt.Stats["thaco"] = 20
+	crt.Stats["armor"] = 100
+	loaded.Creatures["creature:alice"] = crt
+	runtime := state.NewWorld(loaded)
+	defer runtime.Close()
+
+	var broadcasts []string
+	ctx := trainBroadcastContext(&broadcasts)
+	if _, err := NewTrainHandler(runtime)(ctx, ResolvedCommand{}); err != nil {
+		t.Fatalf("train handler error = %v", err)
+	}
+	afterTrain, _ := runtime.Creature("creature:alice")
+	if afterTrain.Level < 15 {
+		t.Fatalf("level after train = %d, want >= 15", afterTrain.Level)
+	}
+	if afterTrain.Stats["thaco"] >= 20 {
+		t.Fatalf("THAC0 after multi-level train = %d, want recalculated < 20", afterTrain.Stats["thaco"])
+	}
+	if afterTrain.Stats["armor"] >= 100 {
+		t.Fatalf("AC after multi-level train = %d, want recalculated < 100", afterTrain.Stats["armor"])
+	}
+
+	// 2. Caretaker 맷집 향상 (constitution +1 across bonus boundary 13 -> 14) immediately lowers AC by 5.
+	loaded2 := trainWorld(t, []string{"train"}, model.ClassCaretaker, 127, 110000000, 10000000)
+	crt2 := loaded2.Creatures["creature:alice"]
+	crt2.Stats["constitution"] = 13
+	crt2.Stats["dexterity"] = 10
+	loaded2.Creatures["creature:alice"] = crt2
+	runtime2 := state.NewWorld(loaded2)
+	defer runtime2.Close()
+	_ = runtime2.RecalculateAC("creature:alice")
+	beforeBuy, _ := runtime2.Creature("creature:alice")
+	acBefore := beforeBuy.Stats["armor"]
+
+	ctx2 := &Context{ActorID: "player:alice"}
+	if _, err := NewBuyStatesHandler(runtime2, func(min, max int) int { return min })(ctx2, ResolvedCommand{Args: []string{"맷집"}}); err != nil {
+		t.Fatalf("buy_states error = %v", err)
+	}
+	afterBuy, _ := runtime2.Creature("creature:alice")
+	if afterBuy.Stats["constitution"] != 14 {
+		t.Fatalf("constitution = %d, want 14", afterBuy.Stats["constitution"])
+	}
+	if got := afterBuy.Stats["armor"]; got != acBefore-5 {
+		t.Fatalf("AC after 맷집 향상 (13->14) = %d, want %d", got, acBefore-5)
+	}
+}

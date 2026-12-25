@@ -364,6 +364,9 @@ func utilityCombatMaybeSpendWield(
 	if err := world.MoveObject(weapon.ID, model.ObjectLocation{CreatureID: actor.ID, Slot: "inventory"}); err != nil {
 		return model.ObjectInstance{}, false, err
 	}
+	if err := recalculateActorTHACOAfterWieldRemoval(world, actor.ID, weapon.ID, true); err != nil {
+		return model.ObjectInstance{}, false, err
+	}
 	ctx.WriteString("\n" + name + krtext.Particle(name, '1') + " 부서져 버렸습니다.\n")
 	return weapon, true, nil
 }
@@ -397,7 +400,10 @@ func utilityCombatMaybeBreakWieldOnFailure(
 	if err := roomBroadcast(ctx, roomID, "\n"+actorName+"의 "+name+krtext.Particle(name, '1')+" 무기가 부서집니다.\n"); err != nil {
 		return err
 	}
-	return world.DestroyObject(weapon.ID)
+	if err := world.DestroyObject(weapon.ID); err != nil {
+		return err
+	}
+	return recalculateActorTHACOAfterWieldRemoval(world, actor.ID, "", false)
 }
 
 func utilityAreaSkillDamageTarget(

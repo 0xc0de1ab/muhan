@@ -256,7 +256,7 @@ func applyMagicPowerEffect(
 	case magicPowerCurse:
 		return magicEffectCurse(ctx, world, actor, object, resolved)
 	case magicPowerRestore:
-		return magicEffectRestore(ctx, world, actor, model.ObjectInstance{}, resolved)
+		return magicEffectRestore(ctx, world, actor, object, resolved)
 	case magicPowerTeleport:
 		return ApplyMagicTeleport(ctx, world, actor, object, resolved)
 	case magicPowerSummon:
@@ -1031,7 +1031,7 @@ func magicEffectBefuddleSelfDuration(actor model.Creature, how int) int {
 	if how == howCast {
 		dur += legacyStatBonus(creatureStat(actor, "intelligence")) * 2
 		if creatureClass(actor) == model.ClassMage {
-			dur += ((creatureStat(actor, "level") + 3) / 4) / 2
+			dur += ((attackCreatureLevel(actor) + 3) / 4) / 2
 		}
 	}
 	return maxInt(6, dur)
@@ -1107,7 +1107,7 @@ func magicEffectInvisibility(
 	if how == howCast {
 		interval = int64(1200 + legacyStatBonus(creatureStat(actor, "intelligence"))*600)
 		if creatureClass(actor) == model.ClassMage {
-			interval += int64(60 * ((creatureStat(actor, "level") + 3) / 4))
+			interval += int64(60 * ((attackCreatureLevel(actor) + 3) / 4))
 		}
 		if room, ok := world.Room(actor.RoomID); ok && roomHasAnyFlag(room, "RPMEXT", "rpmext") {
 			interval += 600
@@ -1347,7 +1347,7 @@ func magicEffectDetectInterval(world StatusWorld, actor model.Creature, how int)
 	}
 	interval := int64(maxInt(300, 1200+legacyStatBonus(creatureStat(actor, "intelligence"))*600))
 	if creatureClass(actor) == model.ClassMage {
-		interval += int64(60 * ((creatureStat(actor, "level") + 3) / 4))
+		interval += int64(60 * ((attackCreatureLevel(actor) + 3) / 4))
 	}
 	if magicEffectRoomExtendsMagic(world, actor) {
 		interval += 600
@@ -1897,6 +1897,9 @@ func magicEffectSilence(
 			return false, err
 		}
 		magicEffectSetCooldown(world, target.creature.ID, "silenced", dur)
+		if expUpdater, ok := world.(magicEffectExpirationWorld); ok {
+			expUpdater.SetEffectExpiration(target.creature.ID, "PSILNC", timeNow().Unix()+int64(dur))
+		}
 		if how == howPotion {
 			ctx.WriteString("\n당신이 먹은것이 목에 걸려 목소리가 나오지 않습니다.\n")
 			return true, nil
@@ -1928,6 +1931,11 @@ func magicEffectSilence(
 		return false, err
 	}
 	magicEffectSetCooldown(world, target.creature.ID, "silenced", dur)
+	if target.hasPlayer {
+		if expUpdater, ok := world.(magicEffectExpirationWorld); ok {
+			expUpdater.SetEffectExpiration(target.creature.ID, "PSILNC", timeNow().Unix()+int64(dur))
+		}
+	}
 	// C silence (magic8.c:558): a monster target gains the caster as an enemy.
 	if !target.hasPlayer {
 		RegisterSpellAggro(world, target.creature.ID, actor.ID)
@@ -2129,6 +2137,9 @@ func magicEffectFear(
 			return false, err
 		}
 		magicEffectSetCooldown(world, target.creature.ID, "fearful", dur)
+		if expUpdater, ok := world.(magicEffectExpirationWorld); ok {
+			expUpdater.SetEffectExpiration(target.creature.ID, "PFEARS", timeNow().Unix()+int64(dur))
+		}
 
 		if how == howPotion {
 			ctx.WriteString("갑자기 당신이 무서워하던 것들이 나타나 당신을 둘러쌉니다.\n악~~~ 저리가~~ 당신은 공포에 떨기 시작합니다.")
@@ -2166,6 +2177,11 @@ func magicEffectFear(
 		return false, err
 	}
 	magicEffectSetCooldown(world, target.creature.ID, "fearful", dur)
+	if target.hasPlayer {
+		if expUpdater, ok := world.(magicEffectExpirationWorld); ok {
+			expUpdater.SetEffectExpiration(target.creature.ID, "PFEARS", timeNow().Unix()+int64(dur))
+		}
+	}
 	// C fear (magic8.c:426): a monster target gains the caster as an enemy.
 	if !target.hasPlayer {
 		RegisterSpellAggro(world, target.creature.ID, actor.ID)
@@ -2419,18 +2435,25 @@ func magicEffectApplyDamage(
 
 	damage = applyMagicResistanceDamage(target.creature, damage)
 
-	updatedTarget, _, dead, err := damageWorld.ApplyCreatureDamage(target.creature.ID, damage)
+	updatedTarget, applied, dead, err := damageWorld.ApplyCreatureDamage(target.creature.ID, damage)
 	if err != nil {
 		return false, err
 	}
 
 	if target.creature.Kind == model.CreatureKindMonster {
+		if applied > 0 {
+			if recorder, ok := world.(interface {
+				RecordCreatureDamage(model.CreatureID, model.CreatureID, int) error
+			}); ok {
+				_ = recorder.RecordCreatureDamage(target.creature.ID, actor.ID, applied)
+			}
+		}
 		RegisterSpellAggro(world, target.creature.ID, actor.ID)
 	}
 	if dead {
 		if !target.hasPlayer && target.creature.Kind != model.CreatureKindPlayer {
 			if finalizer, ok := world.(magicKillFinalizeWorld); ok {
-				if _, err := finalizer.FinalizeMonsterDeath(updatedTarget.ID); err != nil {
+				if err := finalizeMonsterDeathWithOptionalFinalizer(ctx, finalizer, nil, actor, updatedTarget); err != nil {
 					return false, err
 				}
 			}

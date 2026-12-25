@@ -259,6 +259,11 @@ func magicEffectCharm(
 		}); ok {
 			_ = updater.SetCreatureCooldown(target.creature.ID, "charmed", time.Now().Unix(), int64(dur))
 		}
+		if target.hasPlayer {
+			if expUpdater, ok := world.(magicEffectExpirationWorld); ok {
+				expUpdater.SetEffectExpiration(target.creature.ID, "PCHARM", timeNow().Unix()+int64(dur))
+			}
+		}
 
 		if how == howPotion {
 			ctx.WriteString("기분이 좋아지면서 괜히 맞아도 황홀한 기분이\n듭니다. 나 좀 때려줘..")
@@ -319,6 +324,11 @@ func magicEffectCharm(
 			SetCreatureCooldown(model.CreatureID, string, int64, int64) error
 		}); ok {
 			_ = updater.SetCreatureCooldown(target.creature.ID, "charmed", time.Now().Unix(), int64(dur))
+		}
+		if target.hasPlayer {
+			if expUpdater, ok := world.(magicEffectExpirationWorld); ok {
+				expUpdater.SetEffectExpiration(target.creature.ID, "PCHARM", timeNow().Unix()+int64(dur))
+			}
 		}
 
 		// Self Message

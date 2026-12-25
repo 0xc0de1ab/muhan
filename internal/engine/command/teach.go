@@ -158,6 +158,7 @@ func NewTeachHandler(world TeachWorld) Handler {
 		if _, err := world.UpdatePlayerTags(target.player.ID, tagsToAdd, nil); err != nil {
 			return StatusDefault, err
 		}
+		queueShopPlayerSave(world, target.player.ID)
 
 		spellDisplay := spellsToTeach[0].name
 		targetDisplay := teachTargetName(target)

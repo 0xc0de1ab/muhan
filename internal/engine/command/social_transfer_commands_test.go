@@ -1411,3 +1411,37 @@ func marriageSendTestWorld() *fakeSocialTransferWorld {
 		},
 	}
 }
+
+func TestTransExpHandlerUsesCreatureLevelField(t *testing.T) {
+	// 1. Level 40 in Creature.Level only -> should get amt/20 (50000), not amt/30.
+	world := transExpTestWorld()
+	rcvr := world.creatures["creature:receiver"]
+	delete(rcvr.Stats, "level")
+	rcvr.Level = 40
+	world.creatures[rcvr.ID] = rcvr
+	handler := NewTransExpHandler(world)
+	ctx := transExpTestContext()
+	if _, err := handler(ctx, ResolvedCommand{Args: []string{"1000000", "Receiver"}, Values: []int64{1, 1}}); err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	if got := world.creatures["creature:receiver"].Stats["experience"]; got != 100+1000000/20 {
+		t.Fatalf("Lv 40 receiver exp = %d, want %d (amt/20)", got, 100+1000000/20)
+	}
+
+	// 2. Level 85 in Creature.Level only -> must be rejected (> 80 cap).
+	world2 := transExpTestWorld()
+	rcvr2 := world2.creatures["creature:receiver"]
+	delete(rcvr2.Stats, "level")
+	rcvr2.Level = 85
+	world2.creatures[rcvr2.ID] = rcvr2
+	ctx2 := transExpTestContext()
+	if _, err := NewTransExpHandler(world2)(ctx2, ResolvedCommand{Args: []string{"1000000", "Receiver"}, Values: []int64{1, 1}}); err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	if !strings.Contains(ctx2.OutputString(), "경험치를 줄 수 없습니다") {
+		t.Fatalf("Lv 85 output = %q, want rejection", ctx2.OutputString())
+	}
+	if got := world2.creatures["creature:receiver"].Stats["experience"]; got != 100 {
+		t.Fatalf("Lv 85 receiver exp mutated to %d", got)
+	}
+}

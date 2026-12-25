@@ -2,7 +2,7 @@ package command
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 
 	"github.com/0xc0de1ab/muhan/internal/world/model"
@@ -98,6 +98,9 @@ func NewTrainHandler(world TrainWorld) Handler {
 			return StatusDefault, nil
 		}
 		if handled, err := trainApplyLegacyClassTransition(ctx, world, player, creature, class, level, gold, goldNeeded); err != nil || handled {
+			if err == nil && handled {
+				queueTrainPlayerSave(world, playerID, "train transition")
+			}
 			return StatusDefault, err
 		}
 		if !trainSafeLevelUp(class, level) {
@@ -111,18 +114,7 @@ func NewTrainHandler(world TrainWorld) Handler {
 		}
 		creature = updated
 
-		// B/C: Queue after levelup (SetCreatureStat + apply already mark via A changes)
-		if w, ok := world.(interface {
-			MarkPlayerDirty(model.PlayerID)
-			QueueSave(model.PlayerID, model.BankID)
-		}); ok {
-			w.MarkPlayerDirty(playerID)
-			w.QueueSave(playerID, "")
-		} else if saver, ok := world.(interface{ SavePlayer(model.PlayerID) error }); ok {
-			if err := saver.SavePlayer(playerID); err != nil {
-				log.Printf("[PERSIST] ERROR train levelup SavePlayer %s: %v", playerID, err)
-			}
-		}
+		queueTrainPlayerSave(world, playerID, "train levelup")
 
 		actorName := trainActorLegacyName(player, creature)
 		if upNum <= 1 {
@@ -132,6 +124,25 @@ func NewTrainHandler(world TrainWorld) Handler {
 		}
 		ctx.WriteString("\n축하합니다! 당신의 레벨이 올랐습니다!")
 		return StatusDefault, nil
+	}
+}
+
+func queueTrainPlayerSave(world any, playerID model.PlayerID, label string) {
+	if world == nil || playerID.IsZero() {
+		return
+	}
+	if w, ok := world.(interface {
+		MarkPlayerDirty(model.PlayerID)
+		QueueSave(model.PlayerID, model.BankID)
+	}); ok {
+		w.MarkPlayerDirty(playerID)
+		w.QueueSave(playerID, "")
+		return
+	}
+	if saver, ok := world.(interface{ SavePlayer(model.PlayerID) error }); ok {
+		if err := saver.SavePlayer(playerID); err != nil {
+			slog.Error(fmt.Sprintf("[PERSIST] ERROR %s SavePlayer %s: %v", label, playerID, err))
+		}
 	}
 }
 

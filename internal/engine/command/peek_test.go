@@ -80,7 +80,7 @@ func TestPeekHandlerRejectsClassBlindMissingAndProtectedTargets(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			handler := NewPeekHandler(world, fixedPeekRoll(1))
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := handler(ctx, ResolvedCommand{Args: compactArgs(tt.target)})

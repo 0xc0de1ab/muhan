@@ -682,4 +682,3 @@ func TestWriteMarriageNameFileRejectsTraversal(t *testing.T) {
 		t.Fatalf("traversal wrote outside marriage dir: %s exists", escapePath)
 	}
 }
-

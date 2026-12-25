@@ -72,6 +72,8 @@ func NewWhoHandler(world PlayerLookup) enginecmd.Handler {
 			return enginecmd.StatusDefault, ErrSocialContextMissing
 		}
 
+		updateWhoAdvancementFlags(world, ctx)
+
 		sessions := active()
 		ctx.WriteString("접속자:\n")
 		if len(sessions) == 0 {
@@ -88,6 +90,75 @@ func NewWhoHandler(world PlayerLookup) enginecmd.Handler {
 		}
 		ctx.WriteString(familyWarStatusLine(world))
 		return enginecmd.StatusDefault, nil
+	}
+}
+
+// updateWhoAdvancementFlags ports legacy C who() (src/command5.c:434-456), which
+// grants YELLOWI (hpMax+mpMax >= 4000, base 5-stat sum >= 225) and TRAINBUL
+// (hpMax+mpMax >= 5000, base 5-stat sum >= 225) after subtracting temporary buff
+// bonuses.
+func updateWhoAdvancementFlags(world PlayerLookup, ctx *enginecmd.Context) {
+	if world == nil || ctx == nil || ctx.ActorID == "" {
+		return
+	}
+	type whoFlagWorld interface {
+		Creature(model.CreatureID) (model.Creature, bool)
+		UpdateCreatureTags(model.CreatureID, []string, []string) (model.Creature, error)
+	}
+	fw, ok := world.(whoFlagWorld)
+	if !ok {
+		return
+	}
+	playerID := model.PlayerID(ctx.ActorID)
+	player, ok := world.Player(playerID)
+	if !ok || player.CreatureID.IsZero() {
+		return
+	}
+	creature, ok := fw.Creature(player.CreatureID)
+	if !ok {
+		return
+	}
+
+	effectiveHPMP := creatureStat(creature, "hpMax") + creatureStat(creature, "mpMax")
+	if creatureHasAnyFlag(creature, "PUPDMG", "upDamage", "upDmg") {
+		effectiveHPMP -= 200
+	}
+	effectiveStatSum := creatureStat(creature, "strength") +
+		creatureStat(creature, "dexterity") +
+		creatureStat(creature, "constitution") +
+		creatureStat(creature, "intelligence") +
+		creatureStat(creature, "piety")
+	if creatureHasAnyFlag(creature, "PPRAYD", "prayer", "prayed") {
+		effectiveStatSum -= 5
+	}
+	if creatureHasAnyFlag(creature, "PHASTE", "haste", "hasted") {
+		effectiveStatSum -= 15
+	}
+	if creatureHasAnyFlag(creature, "PPOWER", "power") {
+		effectiveStatSum -= 3
+	}
+	if creatureHasAnyFlag(creature, "PMEDIT", "meditate", "meditation") {
+		effectiveStatSum -= 3
+	}
+
+	if effectiveStatSum < 45*5 {
+		return
+	}
+	var addTags []string
+	if effectiveHPMP >= 4000 && !creatureHasAnyFlag(creature, "YELLOWI", "yellowI") {
+		addTags = append(addTags, "YELLOWI")
+	}
+	if effectiveHPMP >= 5000 && !creatureHasAnyFlag(creature, "TRAINBUL", "trainBul") {
+		addTags = append(addTags, "TRAINBUL")
+	}
+	if len(addTags) == 0 {
+		return
+	}
+	_, _ = fw.UpdateCreatureTags(creature.ID, addTags, nil)
+	if pw, ok := world.(interface {
+		UpdatePlayerTags(model.PlayerID, []string, []string) (model.Player, error)
+	}); ok {
+		_, _ = pw.UpdatePlayerTags(player.ID, addTags, nil)
 	}
 }
 

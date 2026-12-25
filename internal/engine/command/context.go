@@ -10,6 +10,7 @@ const (
 	ContextActiveActorIDsKey = "command.activeActorIDs"
 	ContextANSIKey           = "command.ansi"
 	ContextANSIBrightKey     = "command.ansiBright"
+	ContextDeferWorkKey      = "command.deferWork"
 	ContextPendingLineKey    = "command.pendingLineHandler"
 	ContextRoomBroadcastKey  = "command.roomBroadcast"
 	ContextShopSellBonusKey  = "command.shopSellBonus"
@@ -46,6 +47,26 @@ func SetPendingLineHandler(ctx *Context, handler PendingLineHandler) bool {
 
 func ClearPendingLineHandler(ctx *Context) bool {
 	return SetPendingLineHandler(ctx, nil)
+}
+
+// DeferredCompletion finishes deferred work back on the game loop goroutine and
+// produces the handler's result. Its Context is the one to write output to.
+type DeferredCompletion func(*Context) (Status, error)
+
+// DeferWork lets a handler keep slow, state-free work (password hashing) from
+// stalling the game loop: the handler returns DeferWork's result as its own.
+// work must not touch game state. When the loop offers deferral, work runs off
+// the loop goroutine while that session's later lines wait, and the completion
+// then runs on the loop with a fresh Context; it is skipped if the session has
+// closed by then. Otherwise work and its completion run inline against ctx.
+func DeferWork(ctx *Context, work func() DeferredCompletion) (Status, error) {
+	if ctx != nil && ctx.Values != nil {
+		if deferWork, ok := ctx.Values[ContextDeferWorkKey].(func(func() DeferredCompletion)); ok && deferWork != nil {
+			deferWork(work)
+			return StatusDoPrompt, nil
+		}
+	}
+	return work()(ctx)
 }
 
 func roomBroadcast(ctx *Context, roomID model.RoomID, text string) error {

@@ -1237,3 +1237,16 @@ func TestWimpyAutoFleeTick_NoThreat(t *testing.T) {
 		t.Errorf("expected 0 auto-flee commands without threat, got %d", len(w.dispatchedCommands))
 	}
 }
+
+func TestComputeTHACOUsesCreatureLevelField(t *testing.T) {
+	w := newMockUpdatePlyWorld()
+	c := model.Creature{
+		ID:    "creature:alice",
+		Level: 40, // Struct Level field ONLY (Stats["level"] omitted)
+		Stats: map[string]int{"class": model.ClassFighter},
+	}
+	// Lv 40 Fighter: n = (40+3)/4 - 1 = 9 -> thacoList[Fighter][9] = 11 (not 20 for Lv 0).
+	if got := computeTHACO(c, w); got != 11 {
+		t.Fatalf("computeTHACO(Level=40) = %d, want 11", got)
+	}
+}

@@ -295,6 +295,43 @@ func fleeDispatcher(t *testing.T, world *state.World, roll SearchRollFunc) Dispa
 	}
 }
 
+func TestFleeHandlerAllowsFleeingFromHiddenOrInvisibleAttacker(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tags []string
+	}{
+		{name: "hidden monster", tags: []string{"MHIDDN", "hidden"}},
+		{name: "invisible monster", tags: []string{"MINVIS", "invisible"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loaded := lookWorld(t)
+			aliceRoomID := loaded.Players["player:alice"].RoomID
+			mustAddLookCreature(t, loaded, model.Creature{
+				ID:          "creature:ambusher",
+				Kind:        model.CreatureKindMonster,
+				DisplayName: "자객 사부",
+				RoomID:      aliceRoomID,
+				Metadata:    model.Metadata{Tags: tc.tags},
+				Stats:       map[string]int{"hpCurrent": 100, "hpMax": 100},
+			})
+			runtime := state.NewWorld(loaded)
+			defer runtime.Close()
+			if _, err := runtime.AddEnemy("creature:ambusher", "creature:alice"); err != nil {
+				t.Fatalf("AddEnemy: %v", err)
+			}
+			dispatcher := fleeDispatcher(t, runtime, fixedRoll(1))
+			ctx := &Context{ActorID: "player:alice"}
+			status, err := dispatcher.DispatchLine(ctx, "도망")
+			if err != nil {
+				t.Fatalf("DispatchLine() error = %v", err)
+			}
+			if status != StatusDefault || !strings.Contains(ctx.OutputString(), "당신은 줄행랑을 칩니다.") {
+				t.Fatalf("status/output = %d/%q, want successful flee from %s", status, ctx.OutputString(), tc.name)
+			}
+		})
+	}
+}
+
 func TestFleeHandlerFearsMessage(t *testing.T) {
 	loaded := lookWorld(t)
 	creature := loaded.Creatures["creature:alice"]

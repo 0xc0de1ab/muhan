@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -170,7 +170,7 @@ func startWebSocketProxy(wsListen string, tcpAddr string, stdout io.Writer) *htt
 			wsPendingDials--
 			notifyWSWaitersLocked()
 			wsClientIPMu.Unlock()
-			log.Printf("WS Proxy dial error: %v", err)
+			slog.Error(fmt.Sprintf("WS Proxy dial error: %v", err))
 			return
 		}
 		localEP := ""
@@ -204,7 +204,7 @@ func startWebSocketProxy(wsListen string, tcpAddr string, stdout io.Writer) *htt
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		if origin != "" && !wsOriginAllowed(origin, allowedOrigins) {
-			log.Printf("WS Proxy rejected origin: %s", origin)
+			slog.Warn(fmt.Sprintf("WS Proxy rejected origin: %s", origin))
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
 		}
@@ -220,7 +220,7 @@ func startWebSocketProxy(wsListen string, tcpAddr string, stdout io.Writer) *htt
 	}
 	go func() {
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Printf("WS Proxy HTTP server error: %v", err)
+			slog.Error(fmt.Sprintf("WS Proxy HTTP server error: %v", err))
 		}
 	}()
 	return httpServer

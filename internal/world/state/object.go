@@ -13,8 +13,8 @@ func (w *World) Object(id model.ObjectInstanceID) (model.ObjectInstance, bool) {
 	if w == nil {
 		return model.ObjectInstance{}, false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	object, ok := w.objects[id]
 	if !ok {
@@ -33,8 +33,8 @@ func (w *World) ObjectPrototype(id model.PrototypeID) (model.ObjectPrototype, bo
 	if w == nil {
 		return model.ObjectPrototype{}, false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	proto, ok := w.prototypes[id]
 	if !ok {
@@ -262,8 +262,8 @@ func (w *World) UpdateObjectInstance(object model.ObjectInstance) error {
 	if w == nil {
 		return fmt.Errorf("update object: world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if prev, ok := w.objects[object.ID]; ok {
 		w.markObjectLocationDirtyLocked(prev.Location, map[model.ObjectInstanceID]struct{}{})
 	}
@@ -281,8 +281,8 @@ func (w *World) UpdateObjectTags(objectID model.ObjectInstanceID, add []string, 
 		return model.ObjectInstance{}, fmt.Errorf("update object tags: object id is required")
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	object, ok := w.objects[objectID]
 	if !ok {
@@ -303,8 +303,8 @@ func (w *World) SetObjectDisplayName(objectID model.ObjectInstanceID, name strin
 		return model.ObjectInstance{}, fmt.Errorf("set object display name: object id is required")
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	object, ok := w.objects[objectID]
 	if !ok {
@@ -330,8 +330,8 @@ func (w *World) SetObjectProperty(objectID model.ObjectInstanceID, key string, v
 		return model.ObjectInstance{}, fmt.Errorf("set object %q property: key is required", objectID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	object, ok := w.objects[objectID]
 	if !ok {

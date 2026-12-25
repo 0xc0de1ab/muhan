@@ -193,7 +193,7 @@ func TestSidecarNamesRejectPathTraversal(t *testing.T) {
 		src.Creatures[creatureID] = model.Creature{ID: creatureID, Kind: model.CreatureKindPlayer, PlayerID: playerID}
 
 		world := state.NewWorld(src)
-	defer world.Close()
+		defer world.Close()
 		world.SetDBRoot(tempDir)
 		if err := world.SavePlayer(playerID); err == nil || !strings.Contains(err.Error(), "unsafe") {
 			t.Fatalf("SavePlayer traversal error = %v, want unsafe", err)
@@ -231,7 +231,7 @@ func TestSidecarNamesRejectPathTraversal(t *testing.T) {
 		src.Banks[bankID] = model.BankAccount{ID: bankID, OwnerName: "../escape-bank"}
 
 		world := state.NewWorld(src)
-	defer world.Close()
+		defer world.Close()
 		world.SetDBRoot(tempDir)
 		if err := world.SaveBank(bankID); err == nil || !strings.Contains(err.Error(), "unsafe") {
 			t.Fatalf("SaveBank traversal error = %v, want unsafe", err)
@@ -258,7 +258,7 @@ func TestSidecarNamesRejectPathTraversal(t *testing.T) {
 			t.Fatal(err)
 		}
 		world := state.NewWorld(nil)
-	defer world.Close()
+		defer world.Close()
 		world.SetDBRoot(tempDir)
 		if _, ok, err := world.LoadBank("bank:player:../escape-bank"); err == nil || ok || !strings.Contains(err.Error(), "unsafe") {
 			t.Fatalf("LoadBank traversal = ok %v err %v, want unsafe error", ok, err)
@@ -268,7 +268,7 @@ func TestSidecarNamesRejectPathTraversal(t *testing.T) {
 	t.Run("board", func(t *testing.T) {
 		tempDir := t.TempDir()
 		world := state.NewWorld(nil)
-	defer world.Close()
+		defer world.Close()
 		world.SetDBRoot(tempDir)
 		if err := world.SaveBoardPosts("../escape-board"); err == nil || !strings.Contains(err.Error(), "unsafe") {
 			t.Fatalf("SaveBoardPosts traversal error = %v, want unsafe", err)
@@ -295,7 +295,7 @@ func TestSidecarNamesRejectPathTraversal(t *testing.T) {
 				src.Rooms[roomID] = model.Room{ID: roomID}
 
 				world := state.NewWorld(src)
-	defer world.Close()
+				defer world.Close()
 				world.SetDBRoot(tempDir)
 				if err := world.SavePlayer(playerID); err == nil || !strings.Contains(err.Error(), "unsafe") {
 					t.Fatalf("SavePlayer unicode slash error = %v, want unsafe", err)
@@ -381,6 +381,30 @@ func TestBoardDirtyAndMarkAndFlush(t *testing.T) {
 	}
 }
 
+func TestFlushDirtyPlayersAndBanksClearsMissingBankEntry(t *testing.T) {
+	tempDir := t.TempDir()
+	world := state.New(nil)
+	defer world.Close()
+	world.SetDBRoot(tempDir)
+	world.MarkBankDirty("bank:player:never_created")
+	if err := world.FlushDirtyPlayersAndBanks(0); err != nil {
+		t.Fatalf("FlushDirtyPlayersAndBanks() unexpected error for missing bank: %v", err)
+	}
+	if err := world.FlushDirtyPlayersAndBanks(0); err != nil {
+		t.Fatalf("second FlushDirtyPlayersAndBanks() unexpected error: %v", err)
+	}
+}
+
+func TestFlushDirtyPlayersAndBanksClearsMissingPlayerEntry(t *testing.T) {
+	world := state.New(nil)
+	defer world.Close()
+	world.SetDBRoot(t.TempDir())
+	world.MarkPlayerDirty("player:never_created")
+	if err := world.FlushDirtyPlayersAndBanks(0); err != nil {
+		t.Fatalf("FlushDirtyPlayersAndBanks() unexpected error for missing player: %v", err)
+	}
+}
+
 func TestSaveBoardPosts_ErrOnMissing(t *testing.T) {
 	tempDir := t.TempDir()
 	world := state.New(nil)
@@ -388,4 +412,173 @@ func TestSaveBoardPosts_ErrOnMissing(t *testing.T) {
 	if err := world.SaveBoardPosts("no-such-board"); err == nil {
 		t.Error("wanted err for missing board dir")
 	}
+}
+
+func TestCreatureMutatorsMarkPlayerDirtyForFlush(t *testing.T) {
+	t.Run("consume potion charge", func(t *testing.T) {
+		tempDir := t.TempDir()
+		src := worldload.NewWorld()
+		src.Rooms["room:start"] = model.Room{ID: "room:start", DisplayName: "광장", PlayerIDs: []model.PlayerID{"player:alice"}, CreatureIDs: []model.CreatureID{"creature:alice"}}
+		src.Players["player:alice"] = model.Player{ID: "player:alice", DisplayName: "alice", CreatureID: "creature:alice", RoomID: "room:start"}
+		src.Creatures["creature:alice"] = model.Creature{
+			ID:        "creature:alice",
+			Kind:      model.CreatureKindPlayer,
+			PlayerID:  "player:alice",
+			RoomID:    "room:start",
+			Inventory: model.ObjectRefList{ObjectIDs: []model.ObjectInstanceID{"obj:box"}},
+		}
+		src.Objects["obj:box"] = model.ObjectInstance{
+			ID:         "obj:box",
+			Location:   model.ObjectLocation{CreatureID: "creature:alice", Slot: "inventory"},
+			Properties: map[string]string{"shotsCurrent": "50"},
+		}
+		world := state.NewWorld(src)
+		defer world.Close()
+		world.SetDBRoot(tempDir)
+
+		_, _, consumed, err := world.ConsumeCreatureObjectCharge("obj:box", "creature:alice", true)
+		if err != nil || !consumed {
+			t.Fatalf("ConsumeCreatureObjectCharge() = (%v, %v), want consumed", consumed, err)
+		}
+		if err := world.FlushDirtyPlayersAndBanks(0); err != nil {
+			t.Fatalf("FlushDirtyPlayersAndBanks() error = %v", err)
+		}
+		save, ok, err := state.LoadPlayer(tempDir, "player:alice")
+		if err != nil || !ok {
+			t.Fatalf("LoadPlayer() = (%v, %v), want saved dirty player", ok, err)
+		}
+		if save.Objects[0].Properties["shotsCurrent"] != "49" {
+			t.Fatalf("saved shotsCurrent = %q, want 49", save.Objects[0].Properties["shotsCurrent"])
+		}
+	})
+
+	t.Run("monster death xp reward and level and tags", func(t *testing.T) {
+		tempDir := t.TempDir()
+		src := worldload.NewWorld()
+		src.Rooms["room:start"] = model.Room{
+			ID:          "room:start",
+			DisplayName: "광장",
+			PlayerIDs:   []model.PlayerID{"player:alice"},
+			CreatureIDs: []model.CreatureID{"creature:alice", "creature:mob"},
+		}
+		src.Players["player:alice"] = model.Player{ID: "player:alice", DisplayName: "alice", CreatureID: "creature:alice", RoomID: "room:start"}
+		src.Creatures["creature:alice"] = model.Creature{
+			ID:       "creature:alice",
+			Kind:     model.CreatureKindPlayer,
+			PlayerID: "player:alice",
+			RoomID:   "room:start",
+			Stats:    map[string]int{"experience": 0, "hpCurrent": 100, "hpMax": 100},
+		}
+		src.Creatures["creature:mob"] = model.Creature{
+			ID:     "creature:mob",
+			Kind:   model.CreatureKindMonster,
+			RoomID: "room:start",
+			Stats:  map[string]int{"experience": 500, "hpCurrent": 0, "hpMax": 10},
+		}
+		world := state.NewWorld(src)
+		defer world.Close()
+		world.SetDBRoot(tempDir)
+
+		if err := world.RecordCreatureDamage("creature:mob", "creature:alice", 10); err != nil {
+			t.Fatal(err)
+		}
+		if finalized, err := world.FinalizeMonsterDeath("creature:mob"); err != nil || !finalized {
+			t.Fatalf("FinalizeMonsterDeath() = (%v, %v), want true", finalized, err)
+		}
+		if err := world.FlushDirtyPlayersAndBanks(0); err != nil {
+			t.Fatal(err)
+		}
+		save, ok, err := state.LoadPlayer(tempDir, "player:alice")
+		if err != nil || !ok || save.Creature == nil {
+			t.Fatalf("LoadPlayer() after monster kill = (ok:%v, err:%v), want saved dirty player", ok, err)
+		}
+		if save.Creature.Stats["experience"] != 500 {
+			t.Fatalf("saved xp after monster kill = %d, want 500", save.Creature.Stats["experience"])
+		}
+
+		if _, err := world.SetCreatureLevel("creature:alice", 12); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := world.UpdateCreatureTags("creature:alice", []string{"SVIGOR"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := world.FlushDirtyPlayersAndBanks(0); err != nil {
+			t.Fatal(err)
+		}
+		save2, ok, err := state.LoadPlayer(tempDir, "player:alice")
+		if err != nil || !ok || save2.Creature == nil {
+			t.Fatalf("LoadPlayer() after SetCreatureLevel = (ok:%v, err:%v), want saved dirty player", ok, err)
+		}
+		if save2.Creature.Level != 12 {
+			t.Fatalf("saved level after SetCreatureLevel = %d, want 12", save2.Creature.Level)
+		}
+	})
+
+	t.Run("container, steal, marriage and password hash", func(t *testing.T) {
+		tempDir := t.TempDir()
+		src := worldload.NewWorld()
+		src.Rooms["room:start"] = model.Room{
+			ID:          "room:start",
+			DisplayName: "광장",
+			PlayerIDs:   []model.PlayerID{"player:alice", "player:bob"},
+			CreatureIDs: []model.CreatureID{"creature:alice", "creature:bob"},
+		}
+		for _, name := range []string{"alice", "bob"} {
+			playerID := model.PlayerID("player:" + name)
+			creatureID := model.CreatureID("creature:" + name)
+			src.Players[playerID] = model.Player{ID: playerID, DisplayName: name, CreatureID: creatureID, RoomID: "room:start"}
+			src.Creatures[creatureID] = model.Creature{ID: creatureID, Kind: model.CreatureKindPlayer, PlayerID: playerID, RoomID: "room:start"}
+		}
+		alice := src.Creatures["creature:alice"]
+		alice.Inventory = model.ObjectRefList{ObjectIDs: []model.ObjectInstanceID{"obj:bag", "obj:gem"}}
+		src.Creatures["creature:alice"] = alice
+		for _, id := range []model.ObjectInstanceID{"obj:bag", "obj:gem"} {
+			src.Objects[id] = model.ObjectInstance{ID: id, PrototypeID: "proto:item", Location: model.ObjectLocation{CreatureID: "creature:alice", Slot: "inventory"}}
+		}
+		world := state.NewWorld(src)
+		defer world.Close()
+		world.SetDBRoot(tempDir)
+
+		// Each mutator must leave its player dirty again: the flush after it has
+		// to rewrite the sidecar that the previous step removed.
+		assertFlushed := func(step string, playerIDs ...model.PlayerID) {
+			t.Helper()
+			if err := world.FlushDirtyPlayersAndBanks(0); err != nil {
+				t.Fatalf("%s: FlushDirtyPlayersAndBanks() error = %v", step, err)
+			}
+			for _, playerID := range playerIDs {
+				if _, ok, err := state.LoadPlayer(tempDir, playerID); err != nil || !ok {
+					t.Fatalf("%s: LoadPlayer(%s) = (ok:%v, err:%v), want saved dirty player", step, playerID, ok, err)
+				}
+			}
+			if err := os.RemoveAll(filepath.Join(tempDir, "player", "json")); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if _, stored, _, err := world.StoreCreatureInventoryObjectInContainer("obj:gem", "creature:alice", "obj:bag", 10); err != nil || !stored {
+			t.Fatalf("StoreCreatureInventoryObjectInContainer() = (stored:%v, err:%v), want stored", stored, err)
+		}
+		assertFlushed("store in container", "player:alice")
+
+		if _, taken, err := world.TakeContainerObjectToCreatureInventory("obj:gem", "obj:bag", "creature:alice"); err != nil || !taken {
+			t.Fatalf("TakeContainerObjectToCreatureInventory() = (taken:%v, err:%v), want taken", taken, err)
+		}
+		assertFlushed("take from container", "player:alice")
+
+		if stolen, err := world.StealCreatureInventoryObject("obj:gem", "creature:alice", "creature:bob"); err != nil || !stolen {
+			t.Fatalf("StealCreatureInventoryObject() = (stolen:%v, err:%v), want stolen", stolen, err)
+		}
+		assertFlushed("steal", "player:alice", "player:bob")
+
+		if _, err := world.UpdateCreatureMarriageState("creature:alice", 7, true, false); err != nil {
+			t.Fatal(err)
+		}
+		assertFlushed("marriage state", "player:alice")
+
+		if _, err := world.SetCreaturePasswordHash("creature:alice", "hash"); err != nil {
+			t.Fatal(err)
+		}
+		assertFlushed("password hash", "player:alice")
+	})
 }

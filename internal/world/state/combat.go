@@ -2,8 +2,8 @@ package state
 
 import (
 	"fmt"
-	"log"
 	"github.com/0xc0de1ab/muhan/internal/world/model"
+	"log/slog"
 	"strconv"
 	"strings"
 )
@@ -12,9 +12,9 @@ func (w *World) RecalculateAC(creatureID model.CreatureID) error {
 	if w == nil {
 		return fmt.Errorf("recalculate creature %q ac: world state is nil", creatureID)
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
 	fn := w.RecalculateACFunc
-	w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RUnlock()
 	if fn != nil {
 		return fn(creatureID)
 	}
@@ -26,9 +26,9 @@ func (w *World) RecalculateTHACO(creatureID model.CreatureID) error {
 	if w == nil {
 		return fmt.Errorf("recalculate creature %q thaco: world state is nil", creatureID)
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
 	fn := w.RecalculateTHACOFunc
-	w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RUnlock()
 	if fn != nil {
 		return fn(creatureID)
 	}
@@ -37,8 +37,8 @@ func (w *World) RecalculateTHACO(creatureID model.CreatureID) error {
 }
 
 func (w *World) GetEffectExpiration(creatureID model.CreatureID, tag string) (int64, bool) {
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	m, ok := w.effectExpirations[creatureID]
 	if !ok {
 		return 0, false
@@ -51,8 +51,8 @@ func (w *World) SetEffectExpiration(creatureID model.CreatureID, tag string, exp
 	if w == nil {
 		return
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.effectExpirations == nil {
 		w.effectExpirations = map[model.CreatureID]map[string]int64{}
 	}
@@ -68,8 +68,8 @@ func (w *World) DeleteEffectExpiration(creatureID model.CreatureID, tag string) 
 	if w == nil {
 		return
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	m, ok := w.effectExpirations[creatureID]
 	if !ok {
 		return
@@ -182,20 +182,24 @@ func (w *World) backgroundSaver(ch <-chan saveRequest, saverDone chan struct{}) 
 			close(req.done)
 			continue
 		}
+		if req.flushDirty {
+			w.flushDirty()
+			continue
+		}
 		if !req.playerID.IsZero() {
 			if err := w.SavePlayer(req.playerID); err != nil {
-				log.Printf("[PERSIST] background SavePlayer failed: %v", err)
+				slog.Error(fmt.Sprintf("[PERSIST] background SavePlayer failed: %v", err))
 			}
 		}
 		if req.bankID != "" {
 			if err := w.SaveBank(req.bankID); err != nil {
-				log.Printf("[PERSIST] background SaveBank failed: %v", err)
+				slog.Error(fmt.Sprintf("[PERSIST] background SaveBank failed: %v", err))
 			}
 		}
 
 		if req.boardDir != "" {
 			if err := w.SaveBoardPosts(req.boardDir); err != nil {
-				log.Printf("[PERSIST] background SaveBoardPosts failed: %v", err)
+				slog.Error(fmt.Sprintf("[PERSIST] background SaveBoardPosts failed: %v", err))
 			}
 		}
 		if req.familyID > 0 {

@@ -103,6 +103,7 @@ func NewRepairHandler(world RepairWorld, roll RepairRollFunc) Handler {
 				ctx.WriteString("당신은 그런 물건을 갖고 있지 않습니다.\n")
 				return StatusDefault, nil
 			}
+			queueShopPlayerSave(world, player.ID)
 			ctx.WriteString("수리점 주인이 \"이런~~! 수리를 하다 부러뜨렸네. 미안하네\"라고 말합니다.\n")
 			_ = roomBroadcast(ctx, room.ID, "이런 주인이 실수를 했습니다.")
 			ctx.WriteString("수리점주인이 당신에게 돈을 돌려주었습니다.\n")
@@ -135,6 +136,7 @@ func NewRepairHandler(world RepairWorld, roll RepairRollFunc) Handler {
 			return StatusDefault, nil
 		}
 
+		queueShopPlayerSave(world, player.ID)
 		ctx.WriteString("수리점 주인이 당신에게 " + name + krtext.Particle(name, '3') + " 되돌려 줍니다.\n")
 		ctx.WriteString("그것은 거의 새것처럼 보입니다.\n")
 		return StatusDefault, nil

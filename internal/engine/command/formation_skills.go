@@ -119,12 +119,25 @@ func NewEightHandlerWithDeathFinalizer(world FormationSkillsWorld, finalizer Att
 			if err := world.RecordCreatureDamage(victim.ID, actor.ID, applied); err != nil {
 				return StatusDefault, err
 			}
+			if gain := eightWeaponProficiencyGain(victim, applied, count); gain > 0 {
+				updatedActor, err := incrementWeaponProficiency(world, actor, weapon, gain)
+				if err != nil {
+					return StatusDefault, err
+				}
+				actor = updatedActor
+			}
+			stunDuration := minInt(20, applied/20)
+			if !dead && stunDuration > 0 {
+				if err := world.SetCreatureCooldown(victim.ID, "attack", now, int64(stunDuration)); err != nil {
+					return StatusDefault, err
+				}
+			}
 
 			ctx.WriteString(fmt.Sprintf("당신은 영자팔법으로 %s에게 %d의 피해를 입힙니다.\n", victimName, applied))
 			if err := roomBroadcast(ctx, room.ID, fmt.Sprintf("\n%s%s 영자팔법으로 %s에게 %d의 피해를 입혔습니다.\n", actorName, krtext.Particle(actorName, '1'), victimName, applied)); err != nil {
 				return StatusDefault, err
 			}
-			if applied/20 > 5 {
+			if stunDuration > 5 {
 				ctx.WriteString("당신에게 입은 상처로 " + victimName + krtext.Particle(victimName, '1') + " 움직이지 못합니다.\n")
 			}
 			if !dead {
@@ -323,6 +336,22 @@ func eightChance(actor model.Creature, targets []model.Creature) int {
 
 func eightDamage(world InventoryWorld, actor model.Creature, weapon model.ObjectInstance) int {
 	return normalizeAttackDamage(statsDamage(actor)*3 + objectDamage(world, weapon)*4)
+}
+
+func eightWeaponProficiencyGain(victim model.Creature, damage int, targetCount int) int {
+	if damage <= 0 || targetCount <= 0 {
+		return 0
+	}
+	experience := creatureStat(victim, "experience")
+	hpMax := creatureStat(victim, "hpMax")
+	if experience <= 0 || hpMax <= 0 {
+		return 0
+	}
+	gain := (damage * experience) / (hpMax * targetCount)
+	if gain > experience {
+		gain = experience
+	}
+	return gain
 }
 
 func eightCooldownSeconds(actor model.Creature) int64 {

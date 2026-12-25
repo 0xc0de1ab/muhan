@@ -2,7 +2,7 @@ package command
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -168,6 +168,7 @@ func drinkSpecialItemPotion(
 	object model.ObjectInstance,
 	name string,
 ) error {
+	savePlayer := false
 	switch drinkPDice(world, object) {
 	case 1:
 		// C magic1.c: pdice 1 reduces LT_HOURS by one day, capped at zero.
@@ -183,12 +184,7 @@ func drinkSpecialItemPotion(
 		if err := world.SetCreatureStat(creature.ID, "legacyAgeYears", 18+interval/86400); err != nil {
 			return err
 		}
-		if !player.ID.IsZero() {
-			if err := world.SavePlayer(player.ID); err != nil {
-				log.Printf("[PERSIST] ERROR drink SavePlayer %s: %v", player.ID, err)
-				return err
-			}
-		}
+		savePlayer = true
 	case 2:
 		if err := drinkToggleCreaturePlayerFlag(world, creature, player, "PCHAOS", []string{"chaos", "pchaos", "PCHAOS"}); err != nil {
 			return err
@@ -203,16 +199,13 @@ func drinkSpecialItemPotion(
 		if err := world.SetCreatureStat(creature.ID, "legacyAgeYears", 18+interval/86400); err != nil {
 			return err
 		}
-		if !player.ID.IsZero() {
-			if err := world.SavePlayer(player.ID); err != nil {
-				log.Printf("[PERSIST] ERROR drink SavePlayer %s: %v", player.ID, err)
-				return err
-			}
-		}
+		savePlayer = true
 	case 4:
-		if err := drinkIncreaseBaseStats(world, creature); err != nil {
+		changed, err := drinkIncreaseBaseStats(world, creature)
+		if err != nil {
 			return err
 		}
+		savePlayer = changed
 	case 5:
 		// C magic1.c:604-608: load_rom(obj_ptr->value); del_ply_rom/add_ply_rom for room teleport side-effect.
 		// load_rom side effects (room cache load/evict from disk files in files2.c:64) simulated by existing LoadRoom + Move in drinkResolveTargetRoomID/drinkMovePlayerToSpecialRoom.
@@ -233,7 +226,16 @@ func drinkSpecialItemPotion(
 	if err := drinkBroadcastConsumption(ctx, world, player, creature, name); err != nil {
 		return err
 	}
-	return drinkDestroyCarriedPotion(world, creature.ID, object)
+	if err := drinkDestroyCarriedPotion(world, creature.ID, object); err != nil {
+		return err
+	}
+	if savePlayer && !player.ID.IsZero() {
+		if err := world.SavePlayer(player.ID); err != nil {
+			slog.Error(fmt.Sprintf("[PERSIST] ERROR drink SavePlayer %s: %v", player.ID, err))
+			return err
+		}
+	}
+	return nil
 }
 
 func drinkBroadcastConsumption(
@@ -335,7 +337,7 @@ func drinkRemoveCreaturePlayerFlag(world DrinkWorld, creature model.Creature, pl
 	return nil
 }
 
-func drinkIncreaseBaseStats(world DrinkWorld, creature model.Creature) error {
+func drinkIncreaseBaseStats(world DrinkWorld, creature model.Creature) (bool, error) {
 	statKeys := []string{"strength", "intelligence", "piety", "constitution", "dexterity"}
 	total := 0
 	for _, key := range statKeys {
@@ -359,15 +361,16 @@ func drinkIncreaseBaseStats(world DrinkWorld, creature model.Creature) error {
 		limit += 3
 	}
 	if total > limit+3 {
-		return nil
+		return false, nil
 	}
 
 	for _, key := range statKeys {
 		if err := world.SetCreatureStat(creature.ID, key, creatureStat(creature, key)+1); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	recalculateAdvancementCombatStats(world, creature.ID)
+	return true, nil
 }
 
 func drinkCreatureLevel(creature model.Creature) int {

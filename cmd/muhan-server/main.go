@@ -38,6 +38,7 @@ type runtimeInputs struct {
 	registry             commandspec.Registry
 	world                *state.World
 	getLoop              func() *game.Loop
+	groupMemory          *game.GroupMemory
 }
 
 func main() {
@@ -195,7 +196,7 @@ func runServer(cfg config, stdout io.Writer, metricsServer *http.Server) error {
 	} else {
 		fmt.Fprintln(stdout, "login: enabled")
 	}
-	return serve(serverCtx, listener, inputs, cfg.actor, cfg.ansi, stdout, flushAll)
+	return serve(serverCtx, listener, inputs, cfg.actor, cfg.ansi, flushAll)
 }
 
 func migrateSidecarsForStartup(root string, stdout io.Writer) error {
@@ -416,7 +417,7 @@ func registryWithRoomExitCommands(registry commandspec.Registry, world *load.Wor
 	return commandspec.NewRegistry(specs)
 }
 
-func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, actorID string, ansi bool, stdout io.Writer, flushAll func(string)) error {
+func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, actorID string, ansi bool, flushAll func(string)) error {
 	events := make(chan session.Event, 64)
 	login := newServerLoginManager(inputs.world, inputs.summary.Root)
 	options := []game.Option{
@@ -450,7 +451,7 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 
 	if actorID == "" {
 		options = append(options,
-			game.WithUnauthenticatedLineHandler(login.HandleLine),
+			game.WithUnauthenticatedLineHandler(login.handleLineDeferred),
 			game.WithSessionCloseHandler(login.RemoveSession),
 		)
 	}
@@ -467,6 +468,12 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 		}
 		return activeLoop.Broadcast(ctx, session.Command{Write: message})
 	}
+	groupMemory := inputs.groupMemory
+	if groupMemory == nil {
+		groupMemory = game.NewGroupMemory()
+		inputs.groupMemory = groupMemory
+	}
+	options = append(options, game.WithGroupMemory(groupMemory))
 	loop = game.NewLoop(serverDispatcher(inputs), options...)
 
 	// F: Context values (incl. world) injected via options; savegame etc use ctx.Values for direct access.
@@ -556,7 +563,7 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 		if atomic.LoadInt64(&activeConns) >= maxTotalConns {
 			_, _ = io.WriteString(conn, "\r\n서버가 만원입니다. 잠시 후 다시 접속해 주세요.\r\n")
 			_ = conn.Close()
-			fmt.Fprintf(stdout, "rejected: max connections %s\n", remoteIP)
+			slog.Warn(fmt.Sprintf("rejected: max connections %s", remoteIP))
 			continue
 		}
 
@@ -566,7 +573,7 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 			ipConnsMu.Unlock()
 			_, _ = io.WriteString(conn, "\r\n같은 주소에서 너무 많은 접속이 있습니다.\r\n")
 			_ = conn.Close()
-			fmt.Fprintf(stdout, "rejected: per-ip limit %s\n", remoteIP)
+			slog.Warn(fmt.Sprintf("rejected: per-ip limit %s", remoteIP))
 			continue
 		}
 		ipConns[remoteIP]++
@@ -587,7 +594,7 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 				delete(ipConns, remoteIP)
 			}
 			ipConnsMu.Unlock()
-			fmt.Fprintf(stdout, "rejected: lockout %s\n", remoteIP)
+			slog.Warn(fmt.Sprintf("rejected: lockout %s", remoteIP))
 			continue
 		}
 
@@ -621,7 +628,7 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 			continue
 		}
 
-		fmt.Fprintf(stdout, "accepted: %s %s\n", id, conn.RemoteAddr())
+		slog.Info(fmt.Sprintf("accepted: %s %s", id, conn.RemoteAddr()))
 		if actorID == "" {
 			if lockoutMode == state.LockoutPassword {
 				login.StartWithSitePassword(id, sitePassword, remoteIP)
@@ -647,7 +654,7 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 				ipConnsMu.Unlock()
 			}()
 			if err := s.Run(loopCtx); err != nil {
-				fmt.Fprintf(stdout, "session %s ended: %v\n", id, err)
+				slog.Warn(fmt.Sprintf("session %s ended: %v", id, err))
 			}
 		}()
 	}

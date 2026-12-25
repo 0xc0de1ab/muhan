@@ -72,3 +72,6 @@ PORTING_ANALYSIS.md
 # AI Studio TypeScript server
 node_modules/
 dist/
+
+# Legacy C build objects
+*.o

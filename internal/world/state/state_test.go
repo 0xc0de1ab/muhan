@@ -790,7 +790,7 @@ func TestMovePlayerBlockedExitFlagsDoNotMutate(t *testing.T) {
 			room.Exits[0].Flags = []string{flag}
 			loaded.Rooms[room.ID] = room
 			runtime := state.NewWorld(loaded)
-	defer runtime.Close()
+			defer runtime.Close()
 
 			err := runtime.MovePlayer("player:alice", "east")
 			if err == nil {
@@ -905,7 +905,7 @@ func TestMovePlayerAllowsVisibilityAndDoorCapabilityFlags(t *testing.T) {
 			room.Exits[0].Flags = []string{flag}
 			loaded.Rooms[room.ID] = room
 			runtime := state.NewWorld(loaded)
-	defer runtime.Close()
+			defer runtime.Close()
 
 			if err := runtime.MovePlayer("player:alice", "east"); err != nil {
 				t.Fatalf("MovePlayer() error = %v, want allowed flag", err)
@@ -956,7 +956,7 @@ func TestMovePlayerDestinationLevelRestrictionsDoNotMutate(t *testing.T) {
 			alice.Stats = tt.stats
 			loaded.Creatures[alice.ID] = alice
 			runtime := state.NewWorld(loaded)
-	defer runtime.Close()
+			defer runtime.Close()
 
 			err := runtime.MovePlayer("player:alice", "east")
 			if err == nil {
@@ -1008,7 +1008,7 @@ func TestMovePlayerDestinationPlayerLimitsDoNotMutate(t *testing.T) {
 			loaded.Rooms[east.ID] = east
 			addMoveDestinationPlayers(t, loaded, tt.existingCount)
 			runtime := state.NewWorld(loaded)
-	defer runtime.Close()
+			defer runtime.Close()
 
 			err := runtime.MovePlayer("player:alice", "east")
 			if err == nil {
@@ -1117,7 +1117,7 @@ func TestMovePlayerDestinationFamilyRestrictionsDoNotMutate(t *testing.T) {
 			loaded.Creatures[alice.ID] = alice
 			loaded.MarriageInvites = tt.invites
 			runtime := state.NewWorld(loaded)
-	defer runtime.Close()
+			defer runtime.Close()
 
 			err := runtime.MovePlayer("player:alice", "east")
 			if err == nil {
@@ -1243,7 +1243,7 @@ func TestMovePlayerAllowsDestinationFamilyRestrictions(t *testing.T) {
 			loaded.Creatures[alice.ID] = alice
 			loaded.MarriageInvites = tt.invites
 			runtime := state.NewWorld(loaded)
-	defer runtime.Close()
+			defer runtime.Close()
 
 			if err := runtime.MovePlayer("player:alice", "east"); err != nil {
 				t.Fatalf("MovePlayer() error = %v, want destination family restriction allowed", err)
@@ -1301,7 +1301,7 @@ func TestMovePlayerNakedExitRestrictionsDoNotMutate(t *testing.T) {
 				})
 			}
 			runtime := state.NewWorld(loaded)
-	defer runtime.Close()
+			defer runtime.Close()
 
 			err := runtime.MovePlayer("player:alice", "east")
 			if err == nil {
@@ -1389,7 +1389,7 @@ func TestMovePlayerAllowsNakedExitWithZeroWeightAndStaleRefs(t *testing.T) {
 				mustAddObject(t, loaded, object)
 			}
 			runtime := state.NewWorld(loaded)
-	defer runtime.Close()
+			defer runtime.Close()
 
 			if err := runtime.MovePlayer("player:alice", "east"); err != nil {
 				t.Fatalf("MovePlayer() error = %v, want zero carried weight allowed", err)

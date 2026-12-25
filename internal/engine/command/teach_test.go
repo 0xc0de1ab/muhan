@@ -425,3 +425,39 @@ func teachWorld(t *testing.T, class int, roomTags []string) *worldload.World {
 	})
 	return loaded
 }
+
+type teachSaveTrackingWorld struct {
+	*state.World
+	dirty  []model.PlayerID
+	queued []model.PlayerID
+}
+
+func (w *teachSaveTrackingWorld) MarkPlayerDirty(playerID model.PlayerID) {
+	w.dirty = append(w.dirty, playerID)
+	w.World.MarkPlayerDirty(playerID)
+}
+
+func (w *teachSaveTrackingWorld) QueueSave(playerID model.PlayerID, bankID model.BankID) {
+	w.queued = append(w.queued, playerID)
+	w.World.QueueSave(playerID, bankID)
+}
+
+func TestTeachHandlerQueuesTargetPlayerSave(t *testing.T) {
+	loaded := teachWorld(t, model.ClassCleric, []string{"RCAST"})
+	alice := loaded.Creatures["creature:alice"]
+	alice.Metadata.Tags = []string{"SVIGOR"}
+	loaded.Creatures[alice.ID] = alice
+
+	baseWorld := state.NewWorld(loaded)
+	defer baseWorld.Close()
+	world := &teachSaveTrackingWorld{World: baseWorld}
+
+	ctx := &Context{ActorID: "player:alice"}
+	status, err := NewTeachHandler(world)(ctx, ResolvedCommand{Args: []string{"Bob", "회복"}})
+	if err != nil || status != StatusDefault {
+		t.Fatalf("NewTeachHandler() = (%d, %v), want StatusDefault", status, err)
+	}
+	if len(world.queued) != 1 || world.queued[0] != "player:bob" {
+		t.Fatalf("queued saves = %+v, want [player:bob]", world.queued)
+	}
+}

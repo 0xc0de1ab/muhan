@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"maps"
 	"math/rand"
 	"net"
@@ -55,15 +55,15 @@ func (w *World) ResaveRoomWithOptions(roomID model.RoomID, permOnly bool) error 
 	if w == nil {
 		return fmt.Errorf("resave room: world state is nil")
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
 	room, ok := w.rooms[roomID]
 	if !ok {
-		w.rUnlockDomains(true, true, true, true, true, true, true)
+		w.mu.RUnlock()
 		return nil
 	}
 	dbRoot := w.dbRoot
 	if dbRoot == "" {
-		w.rUnlockDomains(true, true, true, true, true, true, true)
+		w.mu.RUnlock()
 		return fmt.Errorf("resave room %s: dbRoot is not set", roomID)
 	}
 
@@ -113,7 +113,7 @@ func (w *World) ResaveRoomWithOptions(roomID model.RoomID, permOnly bool) error 
 		Properties:     maps.Clone(room.Properties),
 		Objects:        objects,
 	}
-	w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RUnlock()
 
 	fileName, err := legacyRoomJSONFileName(roomID)
 	if err != nil {
@@ -172,10 +172,10 @@ func (w *World) ReloadRoom(roomID model.RoomID) error {
 	if w == nil {
 		return fmt.Errorf("reload room: world state is nil")
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
 	_, loaded := w.rooms[roomID]
 	dbRoot := w.dbRoot
-	w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RUnlock()
 	if !loaded {
 		return nil
 	}
@@ -210,8 +210,8 @@ func (w *World) ReloadRoom(roomID model.RoomID) error {
 		}
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	oldRoom, loaded := w.rooms[roomID]
 	if !loaded {
@@ -301,10 +301,10 @@ func (w *World) LoadRoom(roomID model.RoomID) error {
 	if w == nil {
 		return fmt.Errorf("load room: world state is nil")
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
 	_, loaded := w.rooms[roomID]
 	dbRoot := w.dbRoot
-	w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RUnlock()
 	if loaded {
 		return nil
 	}
@@ -339,8 +339,8 @@ func (w *World) LoadRoom(roomID model.RoomID) error {
 		}
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	if _, ok := w.rooms[roomID]; ok {
 		return nil
@@ -411,8 +411,8 @@ func (w *World) CreateObjectFromPrototype(protoID model.PrototypeID, creatureID 
 		return "", fmt.Errorf("create object %q: creature id is required", protoID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	proto, ok := w.prototypes[protoID]
 	if !ok {
@@ -458,8 +458,8 @@ func (w *World) CreateObjectInstanceFromPrototype(protoID model.PrototypeID, cre
 		return model.ObjectInstance{}, fmt.Errorf("create object: creature id is required")
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	proto, ok := w.prototypes[protoID]
 	if !ok {
@@ -520,8 +520,8 @@ func (w *World) DestroyCreature(creatureID model.CreatureID) error {
 	if w == nil {
 		return fmt.Errorf("destroy creature: world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	creature, ok := w.creatures[creatureID]
 	if !ok {
@@ -551,8 +551,8 @@ func (w *World) DestroyObject(objectID model.ObjectInstanceID) error {
 	if w == nil {
 		return fmt.Errorf("destroy object: world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	w.deleteObjectTreeLocked(objectID, map[model.ObjectInstanceID]struct{}{})
 	return nil
@@ -562,12 +562,12 @@ func (w *World) ResaveAllRooms(permOnly bool) error {
 	if w == nil {
 		return fmt.Errorf("resave all rooms: world state is nil")
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
 	var roomIDs []model.RoomID
 	for id := range w.rooms {
 		roomIDs = append(roomIDs, id)
 	}
-	w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RUnlock()
 
 	for _, roomID := range roomIDs {
 		if err := w.ResaveRoomWithOptions(roomID, permOnly); err != nil {
@@ -581,9 +581,9 @@ func (w *World) FlushCrtObj() error {
 	if w == nil {
 		return fmt.Errorf("flush crt obj: world state is nil")
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
 	dbRoot := strings.TrimSpace(w.dbRoot)
-	w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RUnlock()
 	if dbRoot == "" {
 		return fmt.Errorf("flush crt obj: dbRoot is not set")
 	}
@@ -606,8 +606,8 @@ func (w *World) FlushCrtObj() error {
 		creaturePrototypes[creature.ID] = creature
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	for id, proto := range w.prototypes {
 		if proto.Metadata.LegacyKind == "objectPrototype" {
 			delete(w.prototypes, id)
@@ -708,8 +708,8 @@ func (w *World) SetShutdown(seconds int, now bool) error {
 	if w == nil {
 		return fmt.Errorf("set shutdown: world state is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	w.shutdownLTime = time.Now().Unix()
 	if now {
 		w.shutdownInterval = 1
@@ -723,8 +723,8 @@ func (w *World) FindPlayerByName(name string) (model.Player, bool) {
 	if w == nil {
 		return model.Player{}, false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	for _, player := range w.players {
 		if strings.EqualFold(player.DisplayName, name) ||
@@ -757,8 +757,8 @@ func (w *World) CreaturePrototype(id model.CreatureID) (model.Creature, bool) {
 	if w == nil {
 		return model.Creature{}, false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	proto, ok := w.creatures[id]
 	if !ok {
@@ -775,8 +775,8 @@ func (w *World) SpawnCreature(protoID model.CreatureID, roomID model.RoomID, car
 		return "", fmt.Errorf("spawn creature: prototype id is required")
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	return w.spawnCreatureLocked(protoID, roomID, carryItems, nil)
 }
@@ -962,8 +962,8 @@ func (w *World) FindCreatureByName(roomID model.RoomID, name string, count int) 
 	if w == nil {
 		return model.Creature{}, false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	room, ok := w.rooms[roomID]
 	if !ok {
@@ -1023,8 +1023,8 @@ func (w *World) FindCreatureByNameGlobal(name string) (model.Creature, bool) {
 	if w == nil {
 		return model.Creature{}, false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	nameLower := strings.ToLower(strings.TrimSpace(name))
 	if nameLower == "" {
@@ -1052,8 +1052,8 @@ func (w *World) FindObjectByName(creatureID model.CreatureID, roomID model.RoomI
 	if w == nil {
 		return model.ObjectInstance{}, false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	nameLower := strings.ToLower(strings.TrimSpace(name))
 	if nameLower == "" {
@@ -1169,9 +1169,9 @@ func (w *World) LoadLockouts() error {
 	if w == nil {
 		return fmt.Errorf("load lockouts: world state is nil")
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
 	dbRoot := strings.TrimSpace(w.dbRoot)
-	w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RUnlock()
 	if dbRoot == "" {
 		return fmt.Errorf("load lockouts: dbRoot is not set")
 	}
@@ -1180,9 +1180,9 @@ func (w *World) LoadLockouts() error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			w.lockDomains(true, true, true, true, true, true, true)
+			w.mu.Lock()
 			w.lockouts = nil
-			w.unlockDomains(true, true, true, true, true, true, true)
+			w.mu.Unlock()
 			return nil
 		}
 		return fmt.Errorf("load lockouts: read %s: %w", path, err)
@@ -1201,9 +1201,9 @@ func (w *World) LoadLockouts() error {
 		entries = append(entries, entry)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
 	w.lockouts = entries
-	w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Unlock()
 	return nil
 }
 
@@ -1215,8 +1215,8 @@ func (w *World) CheckLockout(address string) (LockoutMode, string) {
 	if address == "" {
 		return LockoutAllow, ""
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	for _, entry := range w.lockouts {
 		if !legacyAddressEqual(entry.Address, address) {
 			continue
@@ -1233,8 +1233,8 @@ func (w *World) Lockouts() []LockoutEntry {
 	if w == nil {
 		return nil
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	out := make([]LockoutEntry, len(w.lockouts))
 	copy(out, w.lockouts)
 	return out
@@ -1264,8 +1264,8 @@ func (w *World) SetSpy(spyPlayerID, targetPlayerID model.PlayerID) error {
 	if w == nil {
 		return fmt.Errorf("set spy: world state is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.spies == nil {
 		w.spies = make(map[model.PlayerID]model.PlayerID)
 	}
@@ -1277,8 +1277,8 @@ func (w *World) ClearSpy(spyPlayerID model.PlayerID) error {
 	if w == nil {
 		return fmt.Errorf("clear spy: world state is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.spies != nil {
 		delete(w.spies, spyPlayerID)
 	}
@@ -1289,8 +1289,8 @@ func (w *World) IsSpying(spyPlayerID model.PlayerID) (model.PlayerID, bool) {
 	if w == nil {
 		return "", false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	if w.spies == nil {
 		return "", false
 	}
@@ -1302,8 +1302,8 @@ func (w *World) IsBeingSpiedOn(targetPlayerID model.PlayerID) (model.PlayerID, b
 	if w == nil {
 		return "", false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	if w.spies == nil {
 		return "", false
 	}
@@ -1389,8 +1389,8 @@ func (w *World) CreateRoom(roomID model.RoomID) error {
 		return fmt.Errorf("create room: world state is nil")
 	}
 	roomID = canonicalStateRoomID(roomID)
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	if _, ok := w.rooms[roomID]; ok {
 		return fmt.Errorf("room %s already exists", roomID)
@@ -1476,8 +1476,8 @@ func (w *World) UpdateRoomProperty(roomID model.RoomID, key, val string) error {
 	if w == nil {
 		return fmt.Errorf("update room property: world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	room, ok := w.rooms[roomID]
 	if !ok {
@@ -1497,8 +1497,8 @@ func (w *World) UpdateRoomRandomCreature(roomID model.RoomID, idx, val int) erro
 	if w == nil {
 		return fmt.Errorf("update room random creature: world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	room, ok := w.rooms[roomID]
 	if !ok {
@@ -1518,8 +1518,8 @@ func (w *World) UpdateRoomFlag(roomID model.RoomID, flag int, enabled bool) erro
 	if w == nil {
 		return fmt.Errorf("update room flag: world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	room, ok := w.rooms[roomID]
 	if !ok {
@@ -1576,8 +1576,8 @@ func (w *World) UpdateCreatureStat(creatureID model.CreatureID, key string, val 
 	if w == nil {
 		return fmt.Errorf("update creature stat: world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	c, ok := w.creatures[creatureID]
 	if !ok {
@@ -1601,8 +1601,8 @@ func (w *World) UpdateCreatureProperty(creatureID model.CreatureID, key, val str
 	if w == nil {
 		return fmt.Errorf("update creature property: world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	c, ok := w.creatures[creatureID]
 	if !ok {
@@ -1621,8 +1621,8 @@ func (w *World) UpdateObjectProperty(objectID model.ObjectInstanceID, key, val s
 	if w == nil {
 		return fmt.Errorf("update object property: world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	obj, ok := w.objects[objectID]
 	if !ok {
@@ -1641,8 +1641,8 @@ func (w *World) LinkExits(fromRoomID, toRoomID model.RoomID, exitName, oppositeN
 	if w == nil {
 		return fmt.Errorf("link exits: world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	link := func(from, to model.RoomID, name string) error {
 		room, ok := w.rooms[from]
@@ -1683,8 +1683,8 @@ func (w *World) DeleteRoomExit(roomID model.RoomID, exitName string) error {
 	if w == nil {
 		return fmt.Errorf("delete room exit: world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	room, ok := w.rooms[roomID]
 	if !ok {
@@ -1768,8 +1768,8 @@ func (w *World) FindCreatureInRoom(roomID model.RoomID, name string) (model.Crea
 	if w == nil {
 		return model.Creature{}, false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	room, ok := w.rooms[roomID]
 	if !ok {
@@ -1797,8 +1797,8 @@ func (w *World) FindObjectInRoom(roomID model.RoomID, name string) (model.Object
 	if w == nil {
 		return model.ObjectInstance{}, false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	room, ok := w.rooms[roomID]
 	if !ok {
@@ -1826,8 +1826,8 @@ func (w *World) FindObjectInRoomByName(roomID model.RoomID, name string, count i
 	if w == nil {
 		return model.ObjectInstance{}, false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	room, ok := w.rooms[roomID]
 	if !ok {
@@ -1862,8 +1862,8 @@ func (w *World) FindObjectOnCreature(creatureID model.CreatureID, name string) (
 	if w == nil {
 		return model.ObjectInstance{}, false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	c, ok := w.creatures[creatureID]
 	if !ok {
@@ -1904,8 +1904,8 @@ func (w *World) FindObjectOnCreatureByName(creatureID model.CreatureID, name str
 	if w == nil {
 		return model.ObjectInstance{}, false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	c, ok := w.creatures[creatureID]
 	if !ok {
@@ -1955,8 +1955,8 @@ func (w *World) UpdateRoomDescription(roomID model.RoomID, field, val string) er
 	if w == nil {
 		return fmt.Errorf("update room description: world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	room, ok := w.rooms[roomID]
 	if !ok {
@@ -1985,8 +1985,8 @@ func (w *World) List(args []string) (string, error) {
 	}
 
 	var b strings.Builder
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	switch opts.mode {
 	case 'm':
@@ -2630,8 +2630,8 @@ func (w *World) CacheStats() (rooms, monsters, objects int) {
 	if w == nil {
 		return 0, 0, 0
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	return len(w.rooms), len(w.creatures), len(w.objects)
 }
 
@@ -2640,12 +2640,12 @@ func (w *World) SaveAllPlayers() error {
 		return fmt.Errorf("save all players: world state is nil")
 	}
 
-	w.rLockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
 	var playerIDs []model.PlayerID
 	for id := range w.players {
 		playerIDs = append(playerIDs, id)
 	}
-	w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RUnlock()
 
 	var errs []string
 	for _, playerID := range playerIDs {
@@ -2674,14 +2674,14 @@ func (w *World) PlayerCounts() (active, queued int) {
 	if w == nil {
 		return 0, 0
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	return len(w.players), 0
 }
 
 func (w *World) ShutdownTimeRemaining() int64 {
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	if w.shutdownLTime == 0 {
 		return 0
 	}
@@ -2716,8 +2716,8 @@ func (w *World) GetDailyBroadcastCount(creatureID model.CreatureID) (cur, max in
 	if w == nil {
 		return 0, 10
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	c, ok := w.creatures[creatureID]
 	if !ok {
 		return 0, 10
@@ -2741,8 +2741,8 @@ func (w *World) SetDailyBroadcastCount(creatureID model.CreatureID, val int) err
 	if w == nil {
 		return fmt.Errorf("world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	c, ok := w.creatures[creatureID]
 	if !ok {
 		return fmt.Errorf("creature %s not found", creatureID)
@@ -2762,8 +2762,8 @@ func (w *World) SetRoomName(roomID model.RoomID, name string) error {
 	if w == nil {
 		return fmt.Errorf("world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	resolvedID, room, ok := w.resolveRoomLocked(roomID)
 	if !ok {
 		return fmt.Errorf("room %s not found", roomID)
@@ -2777,8 +2777,8 @@ func (w *World) RoomPlayers(roomID model.RoomID) []model.Player {
 	if w == nil {
 		return nil
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	targetID := roomID
 	if resolvedID, _, ok := w.resolveRoomLocked(roomID); ok {
 		targetID = resolvedID
@@ -2796,8 +2796,8 @@ func (w *World) Players() []model.Player {
 	if w == nil {
 		return nil
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	var list []model.Player
 	for _, player := range w.players {
 		list = append(list, clonePlayer(player))
@@ -2809,8 +2809,8 @@ func (w *World) ActiveCreatures() []model.Creature {
 	if w == nil {
 		return nil
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	var list []model.Creature
 	roomIDs := make([]model.RoomID, 0, len(w.rooms))
@@ -2861,8 +2861,8 @@ func (w *World) DustPlayer(playerID model.PlayerID) error {
 	if w == nil {
 		return fmt.Errorf("world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	player, ok := w.players[playerID]
 	if !ok {
@@ -2955,8 +2955,8 @@ func (w *World) DustPlayer(playerID model.PlayerID) error {
 }
 
 func (w *World) AddEnemy(attacker, defender model.CreatureID) (bool, error) {
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.enemies == nil {
 		w.enemies = make(map[model.CreatureID][]string)
 	}
@@ -2984,8 +2984,8 @@ func (w *World) CreatureEnemies(creatureID model.CreatureID) ([]string, error) {
 	if w == nil {
 		return nil, fmt.Errorf("creature enemies: world state is nil")
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	if w.enemies == nil {
 		return nil, nil
 	}
@@ -2996,8 +2996,8 @@ func (w *World) RemoveEnemy(creatureID model.CreatureID, enemyName string) error
 	if w == nil {
 		return nil
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.enemies == nil {
 		return nil
 	}
@@ -3016,8 +3016,8 @@ func (w *World) ClearCreatureEnemies(creatureID model.CreatureID) error {
 	if w == nil {
 		return nil
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.enemies != nil {
 		delete(w.enemies, creatureID)
 	}
@@ -3028,8 +3028,8 @@ func (w *World) RemoveCreature(creatureID model.CreatureID) error {
 	if w == nil {
 		return nil
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	creature, ok := w.creatures[creatureID]
 	if !ok {
 		return nil
@@ -3075,8 +3075,8 @@ func (w *World) PlayerCharmedCreatures(playerID model.PlayerID) ([]string, error
 		return nil, nil
 	}
 
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	player, ok := w.players[playerID]
 	if !ok {
@@ -3129,10 +3129,13 @@ func (w *World) SaveBank(bankID model.BankID) error {
 		return fmt.Errorf("save bank: world state is nil")
 	}
 
-	w.rLockDomains(true, true, true, true, true, true, true)
+	w.saveFileMu.Lock()
+	defer w.saveFileMu.Unlock()
+
+	w.mu.RLock()
 	bank, ok := w.banks[bankID]
 	if !ok {
-		w.rUnlockDomains(true, true, true, true, true, true, true)
+		w.mu.RUnlock()
 		return fmt.Errorf("save bank: bank account %q not found", bankID)
 	}
 
@@ -3159,7 +3162,7 @@ func (w *World) SaveBank(bankID model.BankID) error {
 	// Clone the bank account itself
 	bankClone := cloneBankAccount(bank)
 	dbRoot := w.dbRoot
-	w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RUnlock()
 
 	if dbRoot == "" {
 		return fmt.Errorf("save bank %q: dbRoot is not set", bankID)
@@ -3188,7 +3191,7 @@ func (w *World) SaveBank(bankID model.BankID) error {
 	}
 
 	if err := jsonstore.WriteJSON(path, bundle); err != nil {
-		log.Printf("[PERSIST] ERROR SaveBank %s: %v", bankID, err)
+		slog.Error(fmt.Sprintf("[PERSIST] ERROR SaveBank %s: %v", bankID, err))
 		return fmt.Errorf("save bank to JSON %q: %w", path, err)
 	}
 
@@ -3203,13 +3206,13 @@ func (w *World) LoadBank(bankID model.BankID) (model.BankSaveBundle, bool, error
 	if w == nil {
 		return model.BankSaveBundle{}, false, fmt.Errorf("load bank: world is nil")
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
 	dbRoot := w.dbRoot
 	ownerName := ""
 	if bank, ok := w.banks[bankID]; ok {
 		ownerName = bank.OwnerName
 	}
-	w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RUnlock()
 	if dbRoot == "" {
 		return model.BankSaveBundle{}, false, fmt.Errorf("load bank: dbRoot not set")
 	}
@@ -3266,8 +3269,8 @@ func (w *World) MergeBankSave(bundle model.BankSaveBundle) error {
 		return nil
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	w.banks[bundle.BankAccount.ID] = cloneBankAccount(bundle.BankAccount)
 	for _, obj := range bundle.Objects {

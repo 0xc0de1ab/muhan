@@ -156,7 +156,7 @@ func TestTurnHandlerRejectsInvalidStates(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			handler := NewTurnHandler(world, fixedRoll(1))
 
 			ctx := &Context{ActorID: "player:alice"}
@@ -409,7 +409,7 @@ func TestTurnHandlerCanBeRegisteredByDispatcher(t *testing.T) {
 	for _, line := range []string{"해골 방혼술", "turn 해골"} {
 		t.Run(line, func(t *testing.T) {
 			world := state.NewWorld(turnWorld(t, model.ClassCleric))
-	defer world.Close()
+			defer world.Close()
 			dispatcher := turnDispatcher(t, world, fixedRoll(1))
 
 			ctx := &Context{ActorID: "player:alice"}

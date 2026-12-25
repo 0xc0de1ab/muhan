@@ -645,6 +645,148 @@ func TestPlayerDeathFamilyWarPairKeepsReadyEquipment(t *testing.T) {
 	}
 }
 
+func TestPlayerDeathClearsMonsterEnemyAggroAndPlayerEnemies(t *testing.T) {
+	tempDir := t.TempDir()
+	src := worldload.NewWorld()
+	room1ID := model.RoomID("room:00001")
+	roomHealID := model.RoomID("room:01008")
+	playerID := model.PlayerID("player:victim")
+	playerCrtID := model.CreatureID("creature:victim")
+	monsterID := model.CreatureID("creature:guard")
+	bystanderID := model.CreatureID("creature:other")
+
+	src.Rooms[room1ID] = model.Room{
+		ID:          room1ID,
+		DisplayName: "전장",
+		PlayerIDs:   []model.PlayerID{playerID},
+		CreatureIDs: []model.CreatureID{playerCrtID, monsterID, bystanderID},
+	}
+	src.Rooms[roomHealID] = model.Room{
+		ID:          roomHealID,
+		DisplayName: "치료소",
+	}
+	src.Players[playerID] = model.Player{
+		ID:          playerID,
+		DisplayName: "권법이호",
+		RoomID:      room1ID,
+		CreatureID:  playerCrtID,
+		Metadata:    model.Metadata{Tags: []string{"PPOISN", "poisoned", "PDISEA", "diseased"}},
+	}
+	src.Creatures[playerCrtID] = model.Creature{
+		ID:          playerCrtID,
+		Kind:        model.CreatureKindPlayer,
+		PlayerID:    playerID,
+		DisplayName: "권법이호",
+		RoomID:      room1ID,
+		Level:       30,
+		Metadata:    model.Metadata{Tags: []string{"PPOISN", "poisoned", "PDISEA", "diseased"}},
+		Stats:       map[string]int{"class": model.ClassBarbarian, "level": 30, "hpMax": 150, "hpCurrent": 0, "mpMax": 50, "mpCurrent": 50, "experience": 50000},
+	}
+	src.Creatures[monsterID] = model.Creature{
+		ID:          monsterID,
+		Kind:        model.CreatureKindMonster,
+		DisplayName: "초왕 금위군",
+		RoomID:      room1ID,
+		Level:       55,
+		Metadata:    model.Metadata{Tags: []string{"MFOLLO"}},
+		Stats:       map[string]int{"hpMax": 300, "hpCurrent": 300},
+	}
+	src.Creatures[bystanderID] = model.Creature{
+		ID:          bystanderID,
+		Kind:        model.CreatureKindPlayer,
+		DisplayName: "다른유저",
+		RoomID:      room1ID,
+	}
+
+	w := state.NewWorld(src)
+	defer w.Close()
+	w.SetDBRoot(tempDir)
+
+	if _, err := w.AddEnemy(monsterID, playerCrtID); err != nil {
+		t.Fatalf("AddEnemy(monster, victim): %v", err)
+	}
+	if _, err := w.AddEnemy(monsterID, bystanderID); err != nil {
+		t.Fatalf("AddEnemy(monster, bystander): %v", err)
+	}
+	if _, err := w.AddEnemy(playerCrtID, monsterID); err != nil {
+		t.Fatalf("AddEnemy(victim, monster): %v", err)
+	}
+
+	if err := w.PlayerDeath(playerID, monsterID); err != nil {
+		t.Fatalf("PlayerDeath failed: %v", err)
+	}
+
+	monsterEnemies, err := w.CreatureEnemies(monsterID)
+	if err != nil {
+		t.Fatalf("CreatureEnemies(monster): %v", err)
+	}
+	if len(monsterEnemies) != 1 || monsterEnemies[0] != "다른유저" {
+		t.Fatalf("monster enemies after kill = %+v, want only [다른유저]", monsterEnemies)
+	}
+	playerEnemies, err := w.CreatureEnemies(playerCrtID)
+	if err != nil {
+		t.Fatalf("CreatureEnemies(player): %v", err)
+	}
+	if len(playerEnemies) != 0 {
+		t.Fatalf("dead player enemies after respawn = %+v, want empty", playerEnemies)
+	}
+	respawnPlayer, _ := w.Player(playerID)
+	respawnCrt, _ := w.Creature(playerCrtID)
+	for _, bad := range []string{"PPOISN", "poison", "poisoned", "PDISEA", "disease", "diseased"} {
+		if hasTag(respawnPlayer.Metadata.Tags, bad) {
+			t.Fatalf("respawned player still has tag %q: %+v", bad, respawnPlayer.Metadata.Tags)
+		}
+		if hasTag(respawnCrt.Metadata.Tags, bad) {
+			t.Fatalf("respawned creature still has tag %q: %+v", bad, respawnCrt.Metadata.Tags)
+		}
+	}
+}
+
+func TestPlayerDeathClearsEquipTagsOnDroppedAndReturnedGear(t *testing.T) {
+	tempDir := t.TempDir()
+	src := worldload.NewWorld()
+	playerID := model.PlayerID("player:bob")
+	crtID := model.CreatureID("creature:player:bob")
+	monID := model.CreatureID("creature:mob")
+	src.Rooms["room:1"] = model.Room{ID: "room:1", PlayerIDs: []model.PlayerID{playerID}, CreatureIDs: []model.CreatureID{crtID, monID}}
+	src.Rooms["room:1008"] = model.Room{ID: "room:1008"}
+	src.Players[playerID] = model.Player{ID: playerID, DisplayName: "bob", CreatureID: crtID, RoomID: "room:1"}
+	src.Creatures[crtID] = model.Creature{
+		ID: crtID, Kind: model.CreatureKindPlayer, DisplayName: "bob", RoomID: "room:1", PlayerID: playerID, Level: 10,
+		Stats:     map[string]int{"experience": 10000, "level": 10, "hpCurrent": 1, "hpMax": 100, "mpCurrent": 10, "mpMax": 50},
+		Equipment: map[string]model.ObjectInstanceID{"wield": "obj:sword", "body": "obj:armor"},
+	}
+	src.Creatures[monID] = model.Creature{ID: monID, Kind: model.CreatureKindMonster, DisplayName: "오크", RoomID: "room:1"}
+	src.Objects["obj:sword"] = model.ObjectInstance{
+		ID: "obj:sword", PrototypeID: "proto:sword",
+		Location: model.ObjectLocation{CreatureID: crtID, Slot: "wield"},
+		Metadata: model.Metadata{Tags: []string{"worn", "OWEARS", "held", "OWHELD"}},
+	}
+	src.Objects["obj:armor"] = model.ObjectInstance{
+		ID: "obj:armor", PrototypeID: "proto:armor",
+		Location: model.ObjectLocation{CreatureID: crtID, Slot: "body"},
+		Metadata: model.Metadata{Tags: []string{"worn", "OWEARS"}},
+	}
+
+	w := state.NewWorld(src)
+	defer w.Close()
+	w.SetDBRoot(tempDir)
+	if err := w.PlayerDeath(playerID, monID); err != nil {
+		t.Fatalf("PlayerDeath failed: %v", err)
+	}
+	for _, id := range []model.ObjectInstanceID{"obj:sword", "obj:armor"} {
+		obj, ok := w.Object(id)
+		if !ok {
+			t.Fatalf("object %s missing after death", id)
+		}
+		for _, bad := range []string{"worn", "OWEARS", "held", "OWHELD"} {
+			if hasTag(obj.Metadata.Tags, bad) {
+				t.Fatalf("object %s still has equip tag %q after death: %+v", id, bad, obj.Metadata.Tags)
+			}
+		}
+	}
+}
+
 func hasTag(tags []string, want string) bool {
 	for _, tag := range tags {
 		if tag == want {

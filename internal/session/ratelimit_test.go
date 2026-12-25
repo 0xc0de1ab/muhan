@@ -11,7 +11,7 @@ func TestTruncateUTF8HandlesKoreanAtLineCap(t *testing.T) {
 	// Build a string with Korean syllables that exceeds 4096 bytes.
 	// Each Korean syllable is 3 bytes in UTF-8.
 	// 1366 syllables = 4098 bytes, which exceeds MaxInputLineBytes (4096).
-	syllable := "가" // 3 bytes
+	syllable := "가"                            // 3 bytes
 	repeated := strings.Repeat(syllable, 1366) // 4098 bytes
 	if len(repeated) <= MaxInputLineBytes {
 		t.Fatalf("test input must exceed MaxInputLineBytes: got %d bytes", len(repeated))

@@ -92,11 +92,11 @@ func (w *World) PlayerDeath(playerID model.PlayerID, attackerID model.CreatureID
 		return fmt.Errorf("player death: world state is nil")
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
 	unlocked := false
 	defer func() {
 		if !unlocked {
-			w.unlockDomains(true, true, true, true, true, true, true)
+			w.mu.Unlock()
 		}
 	}()
 
@@ -142,6 +142,28 @@ func (w *World) PlayerDeath(playerID model.PlayerID, attackerID model.CreatureID
 	deathPenaltyApplies := !survivalRoom && playerDeathCheckWarReturnsOneLocked(w, attacker, attackerExists, creature)
 	if deathPenaltyApplies {
 		playerDeathProcessReadyObjectsLocked(w, &creature, playerRoomID, attackerIsPlayer)
+	}
+
+	// Legacy C die() (src/creature.c:485): non-player killers drop the dead player
+	// from their enemy list (del_enm_crt), and the resurrected player starts fresh
+	// without lingering combat aggro.
+	if w.enemies != nil {
+		delete(w.enemies, creature.ID)
+		deadNames := []string{creature.DisplayName}
+		if player.DisplayName != "" && player.DisplayName != creature.DisplayName {
+			deadNames = append(deadNames, player.DisplayName)
+		}
+		if attackerExists && !attackerIsPlayer {
+			w.removeEnemyNamesLocked(attackerID, deadNames...)
+		} else if attackerID.IsZero() {
+			if room, ok := w.rooms[playerRoomID]; ok {
+				for _, cid := range room.CreatureIDs {
+					if c, exists := w.creatures[cid]; exists && c.Kind != model.CreatureKindPlayer && c.PlayerID.IsZero() {
+						w.removeEnemyNamesLocked(cid, deadNames...)
+					}
+				}
+			}
+		}
 	}
 
 	if creature.Stats == nil {
@@ -220,9 +242,9 @@ func (w *World) PlayerDeath(playerID model.PlayerID, attackerID model.CreatureID
 	}
 	creature.Stats["mpCurrent"] = newMp
 
-	// Clear poison and disease tags
-	player.Metadata.Tags = removeMetadataTags(player.Metadata.Tags, []string{"PPOISN", "poison", "PDISEA", "disease"})
-	creature.Metadata.Tags = removeMetadataTags(creature.Metadata.Tags, []string{"PPOISN", "poison", "PDISEA", "disease"})
+	// Clear poison and disease tags (including "poisoned"/"diseased" aliases set by monster hits)
+	player.Metadata.Tags = removeMetadataTags(player.Metadata.Tags, []string{"PPOISN", "poison", "poisoned", "PDISEA", "disease", "diseased"})
+	creature.Metadata.Tags = removeMetadataTags(creature.Metadata.Tags, []string{"PPOISN", "poison", "poisoned", "PDISEA", "disease", "diseased"})
 
 	// Reset active titles
 	if creature.Properties != nil {
@@ -265,11 +287,45 @@ func (w *World) PlayerDeath(playerID model.PlayerID, attackerID model.CreatureID
 	// Safe now because dirty uses separate dirtyMu (no deadlock with world.mu held).
 	w.MarkPlayerDirty(playerID)
 	// Unlock before SavePlayer (death is critical durability point - explicit sync Save kept)
-	w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Unlock()
 	unlocked = true
 
 	// 8. Call SavePlayer (explicit for death; mutation already marked)
 	return w.SavePlayer(playerID)
+}
+
+func (w *World) removeEnemyNamesLocked(creatureID model.CreatureID, names ...string) {
+	if w == nil || w.enemies == nil || creatureID.IsZero() || len(names) == 0 {
+		return
+	}
+	list := w.enemies[creatureID]
+	if len(list) == 0 {
+		return
+	}
+	filtered := make([]string, 0, len(list))
+	changed := false
+	for _, existing := range list {
+		matched := false
+		for _, name := range names {
+			if name != "" && existing == name {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			changed = true
+			continue
+		}
+		filtered = append(filtered, existing)
+	}
+	if !changed {
+		return
+	}
+	if len(filtered) == 0 {
+		delete(w.enemies, creatureID)
+		return
+	}
+	w.enemies[creatureID] = filtered
 }
 
 func playerDeathCheckWarReturnsOneLocked(w *World, attacker model.Creature, attackerExists bool, dead model.Creature) bool {
@@ -341,6 +397,7 @@ func playerDeathProcessReadyObjectsLocked(w *World, creature *model.Creature, ro
 
 		delete(creature.Equipment, slot)
 		creature.Inventory.ObjectIDs = removeID(creature.Inventory.ObjectIDs, objectID)
+		object.Metadata.Tags = removeMetadataTags(object.Metadata.Tags, []string{"worn", "OWEARS", "held", "OWHELD"})
 
 		if wield || attackerIsPlayer {
 			object.Location = model.ObjectLocation{RoomID: roomID}

@@ -608,8 +608,10 @@ func TestCraftingClassDispatcherKeys(t *testing.T) {
 // TestApplyClassChangeMutationOrderMatchesC asserts that applyClassChangeMutation
 // mutates experience BEFORE class, matching C src/command7.c::chg_class_main
 // which does:
-//   ply_ptr->experience -= 100000;  // line 1256 — experience first
-//   ply_ptr->class = new_class;     // line 1257 — class second
+//
+//	ply_ptr->experience -= 100000;  // line 1256 — experience first
+//	ply_ptr->class = new_class;     // line 1257 — class second
+//
 // Even when the family hook (applyClassChangeLegacyEffects) returns an error,
 // both mutations must already be applied in C's order.
 func TestApplyClassChangeMutationOrderMatchesC(t *testing.T) {
@@ -626,8 +628,8 @@ func TestApplyClassChangeMutationOrderMatchesC(t *testing.T) {
 	}
 
 	world := &classChangeOrderTrackingWorld{
-		World:                base,
-		familyHookErr:        errors.New("simulated family hook failure"),
+		World:         base,
+		familyHookErr: errors.New("simulated family hook failure"),
 	}
 
 	player, _ := world.Player("player:alice")

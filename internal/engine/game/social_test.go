@@ -67,6 +67,86 @@ func TestWhoHandlerDisplaysActiveFamilyWar(t *testing.T) {
 	}
 }
 
+func TestWhoHandlerGrantsYellowiAndTrainbulAtLegacyThresholds(t *testing.T) {
+	runWho := func(stats map[string]int, tags []string) (model.Creature, model.Player) {
+		t.Helper()
+		loaded := socialWorld(t)
+		alice := loaded.Creatures["creature:alice"]
+		alice.Stats = stats
+		alice.Metadata.Tags = append([]string(nil), tags...)
+		loaded.Creatures["creature:alice"] = alice
+
+		world := state.NewWorld(loaded)
+		defer world.Close()
+		loop := NewLoop(enginecmd.Dispatcher{
+			Registry: socialRegistry(t),
+			Handlers: map[string]enginecmd.Handler{
+				"who": NewWhoHandler(world),
+			},
+		})
+		commands := make(chan session.Command, 2)
+		registerTestSession(t, loop, "s1", commands, "player:alice")
+		if err := loop.HandleEvent(context.Background(), session.Event{SessionID: "s1", Kind: session.EventLine, Line: "누구"}); err != nil {
+			t.Fatal(err)
+		}
+		<-commands
+		updatedCrt, _ := world.Creature("creature:alice")
+		updatedPly, _ := world.Player("player:alice")
+		return updatedCrt, updatedPly
+	}
+
+	// 1. Below stat sum threshold (224 < 225): neither flag set.
+	crt, _ := runWho(map[string]int{
+		"hpMax": 3000, "mpMax": 2000,
+		"strength": 45, "dexterity": 45, "constitution": 45, "intelligence": 45, "piety": 44,
+	}, nil)
+	if creatureHasAnyFlag(crt, "YELLOWI") || creatureHasAnyFlag(crt, "TRAINBUL") {
+		t.Fatalf("below stat threshold granted flags: %+v", crt.Metadata.Tags)
+	}
+
+	// 2. Buffed stats (PHASTE +15, PUPDMG +200) subtracted before check: no flags.
+	crt, _ = runWho(map[string]int{
+		"hpMax": 3100, "mpMax": 1900,
+		"strength": 45, "dexterity": 60, "constitution": 45, "intelligence": 45, "piety": 44,
+	}, []string{"PHASTE", "PUPDMG"})
+	if creatureHasAnyFlag(crt, "YELLOWI") || creatureHasAnyFlag(crt, "TRAINBUL") {
+		t.Fatalf("buffed stats prematurely granted flags: %+v", crt.Metadata.Tags)
+	}
+
+	// 3. hpMax+mpMax=4000, base stats=225 -> YELLOWI only.
+	crt, ply := runWho(map[string]int{
+		"hpMax": 2500, "mpMax": 1500,
+		"strength": 45, "dexterity": 45, "constitution": 45, "intelligence": 45, "piety": 45,
+	}, nil)
+	if !creatureHasAnyFlag(crt, "YELLOWI") || creatureHasAnyFlag(crt, "TRAINBUL") {
+		t.Fatalf("4000 threshold tags = %+v, want YELLOWI only", crt.Metadata.Tags)
+	}
+	if !slicesContains(ply.Metadata.Tags, "YELLOWI") {
+		t.Fatalf("player tags = %+v, want YELLOWI", ply.Metadata.Tags)
+	}
+
+	// 4. hpMax+mpMax=5000, base stats=225 -> both YELLOWI and TRAINBUL.
+	crt, ply = runWho(map[string]int{
+		"hpMax": 3000, "mpMax": 2000,
+		"strength": 45, "dexterity": 45, "constitution": 45, "intelligence": 45, "piety": 45,
+	}, nil)
+	if !creatureHasAnyFlag(crt, "YELLOWI") || !creatureHasAnyFlag(crt, "TRAINBUL") {
+		t.Fatalf("5000 threshold tags = %+v, want YELLOWI and TRAINBUL", crt.Metadata.Tags)
+	}
+	if !slicesContains(ply.Metadata.Tags, "TRAINBUL") {
+		t.Fatalf("player tags = %+v, want TRAINBUL", ply.Metadata.Tags)
+	}
+}
+
+func slicesContains(items []string, target string) bool {
+	for _, item := range items {
+		if item == target {
+			return true
+		}
+	}
+	return false
+}
+
 func TestWhoisHandlerRendersActivePlayer(t *testing.T) {
 	loaded := socialWorld(t)
 	bob := loaded.Creatures["creature:bob"]

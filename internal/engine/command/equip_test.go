@@ -83,7 +83,7 @@ func TestEquipHandlersClearHiddenAfterArgumentLikeLegacy(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			world := state.NewWorld(equipmentWorld(t))
-	defer world.Close()
+			defer world.Close()
 			if tt.setup != nil {
 				tt.setup(t, world)
 			}
@@ -307,7 +307,7 @@ func TestWearHandlerUsesLegacySlotSpecificMessages(t *testing.T) {
 			loaded := equipmentWorld(t)
 			addEquipTestObject(t, loaded, tt.objectID, tt.display, tt.flag, "inventory")
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			dispatcher := equipOnlyDispatcher(t, world)
 
 			assertEquipDispatchContains(t, dispatcher, tt.line, tt.want)
@@ -322,7 +322,7 @@ func TestWearHandlerUsesLegacyOccupiedAndFullSlotMessages(t *testing.T) {
 		addEquipTestObject(t, loaded, "object:old-helmet", "헌투구", legacyWearHead, "head")
 		addEquipTestObject(t, loaded, "object:new-helmet", "새투구", legacyWearHead, "inventory")
 		world := state.NewWorld(loaded)
-	defer world.Close()
+		defer world.Close()
 		dispatcher := equipOnlyDispatcher(t, world)
 
 		assertEquipDispatchContains(t, dispatcher, "새투구 입어", "당신은 이미 헌투구를 머리에 쓰고 있습니다.")
@@ -336,7 +336,7 @@ func TestWearHandlerUsesLegacyOccupiedAndFullSlotMessages(t *testing.T) {
 		addEquipTestObject(t, loaded, "object:neck-2", "둘목걸이", legacyWearNeck, "neck2")
 		addEquipTestObject(t, loaded, "object:neck-new", "새목걸이", legacyWearNeck, "inventory")
 		world := state.NewWorld(loaded)
-	defer world.Close()
+		defer world.Close()
 		dispatcher := equipOnlyDispatcher(t, world)
 
 		assertEquipDispatchContains(t, dispatcher, "새목걸이 입어", "더이상 목에 걸 수 없습니다.")
@@ -350,7 +350,7 @@ func TestWearHandlerUsesLegacyOccupiedAndFullSlotMessages(t *testing.T) {
 		}
 		addEquipTestObject(t, loaded, "object:ring-new", "새반지", legacyWearFinger, "inventory")
 		world := state.NewWorld(loaded)
-	defer world.Close()
+		defer world.Close()
 		dispatcher := equipOnlyDispatcher(t, world)
 
 		assertEquipDispatchContains(t, dispatcher, "새반지 입어", "더이상 손가락에 낄 수 없습니다.")
@@ -553,7 +553,7 @@ func TestEquipHandlersRejectLegacyWearReadyHoldRestrictions(t *testing.T) {
 			addEquipTestObjectWithProperties(t, loaded, tt.objectID, tt.display, tt.properties, "inventory")
 			setEquipCreatureStatsAndTags(t, loaded, tt.stats, tt.tags)
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			dispatcher := fullEquipDispatcher(t, world)
 
 			assertEquipDispatchExact(t, dispatcher, tt.line, tt.want)
@@ -1084,5 +1084,61 @@ func assertObjectRoomSlot(t *testing.T, world *state.World, objectID model.Objec
 	}
 	if object.Location.RoomID != roomID || object.Location.CreatureID != "" || object.Location.Slot != "" {
 		t.Fatalf("object location = %+v, want room %q", object.Location, roomID)
+	}
+}
+
+func TestEquipHandlersRecalculateACAndTHACOAndRejectBrokenWeapon(t *testing.T) {
+	loaded := equipmentWorld(t)
+	setEquipCreatureStatsAndTags(t, loaded, map[string]int{
+		"class":        model.ClassFighter,
+		"level":        20,
+		"constitution": 10,
+		"dexterity":    10,
+		"armor":        100,
+		"thaco":        20,
+	}, nil)
+	addEquipTestObjectWithProperties(t, loaded, "object:plate", "몸보호대", map[string]string{
+		"type": "5", "wearFlag": "1", "armor": "10", "shotsCurrent": "50",
+	}, "inventory")
+	addEquipTestObjectWithProperties(t, loaded, "object:plus2", "자객검", map[string]string{
+		"type": "1", "wearFlag": "20", "adjustment": "2", "shotsCurrent": "200",
+	}, "inventory")
+	addEquipTestObjectWithProperties(t, loaded, "object:broken", "부러진검", map[string]string{
+		"type": "1", "wearFlag": "20", "adjustment": "3", "shotsCurrent": "0",
+	}, "inventory")
+	world := state.NewWorld(loaded)
+	defer world.Close()
+	dispatcher := fullEquipDispatcher(t, world)
+
+	// 1. Broken 0-shot weapon cannot be wielded (legacy C command3.c:845).
+	assertEquipDispatchExact(t, dispatcher, "부러진검 무장", "당신은 그것을 무장할 수 없습니다.")
+	assertInventorySlot(t, world, "object:broken")
+
+	// 2. Wearing armor immediately recalculates AC.
+	assertEquipDispatchContains(t, dispatcher, "몸보호대 입어", "입었습니다.")
+	afterWear, _ := world.Creature("creature:alice")
+	if got := afterWear.Stats["armor"]; got != 62 { // 100 - 5*(0+4) - 2*(0+4) - 10 = 62
+		t.Fatalf("AC after wearing 몸보호대 = %d, want 62", got)
+	}
+
+	// 3. Wielding +2 sword immediately recalculates THAC0, and swapping clears worn flag on old weapon.
+	assertEquipDispatchContains(t, dispatcher, "목검 무장", "전투태세를 취합니다.")
+	baseCrt, _ := world.Creature("creature:alice")
+	baseTHACO := baseCrt.Stats["thaco"]
+	assertEquipDispatchContains(t, dispatcher, "자객검 무장", "전투태세를 취합니다.")
+	wieldCrt, _ := world.Creature("creature:alice")
+	if got := wieldCrt.Stats["thaco"]; got != baseTHACO-2 {
+		t.Fatalf("THAC0 after wielding +2 자객검 = %d, want %d", got, baseTHACO-2)
+	}
+	assertObjectLacksLegacyEquipFlag(t, world, "object:sword", "OWEARS")
+
+	// 4. Removing all equipment restores naked AC and THAC0.
+	assertEquipDispatchContains(t, dispatcher, "모두 벗어", "벗었습니다.")
+	nakedCrt, _ := world.Creature("creature:alice")
+	if got := nakedCrt.Stats["armor"]; got != 72 {
+		t.Fatalf("AC after 모두 벗어 = %d, want 72", got)
+	}
+	if got := nakedCrt.Stats["thaco"]; got != baseTHACO {
+		t.Fatalf("THAC0 after 모두 벗어 = %d, want %d", got, baseTHACO)
 	}
 }

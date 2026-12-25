@@ -293,7 +293,7 @@ func TestPobackHandlerRejectsInvalidStates(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			if tt.setup != nil {
 				tt.setup(world)
 			}
@@ -379,7 +379,7 @@ func TestPobackHandlerCanBeRegisteredByDispatcherAliases(t *testing.T) {
 		t.Run(line, func(t *testing.T) {
 			withAttackRolls(t, 1, 1)
 			world := state.NewWorld(pobackWorld(t))
-	defer world.Close()
+			defer world.Close()
 			dispatcher := controlSkillDispatcher(t, world)
 
 			ctx := &Context{ActorID: "player:alice"}
@@ -614,7 +614,7 @@ func TestLionScreamHandlerRejectsInvalidStates(t *testing.T) {
 			loaded := lionScreamWorld(t)
 			tt.mutate(loaded)
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := NewLionScreamHandler(world)(ctx, ResolvedCommand{})
 			if err != nil {
@@ -701,7 +701,7 @@ func TestLionScreamHandlerCanBeRegisteredByDispatcherAliases(t *testing.T) {
 		t.Run(line, func(t *testing.T) {
 			withAttackRolls(t, 1, 5, 6)
 			world := state.NewWorld(lionScreamWorld(t))
-	defer world.Close()
+			defer world.Close()
 			dispatcher := controlSkillDispatcher(t, world)
 
 			ctx := &Context{ActorID: "player:alice"}
@@ -860,4 +860,51 @@ func baseControlSkillWorld(t *testing.T) *worldload.World {
 		Metadata: model.Metadata{Tags: []string{"SRANGER", "SPALADIN"}},
 	})
 	return loaded
+}
+
+func TestPobackHandlerAwardsProficiencyAndFailureStunsActor(t *testing.T) {
+	t.Run("success grants weapon proficiency", func(t *testing.T) {
+		withAttackRolls(t, 1, 1)
+		loaded := pobackWorld(t)
+		goblin := loaded.Creatures["creature:east-goblin"]
+		goblin.Stats["experience"] = 800
+		loaded.Creatures[goblin.ID] = goblin
+		world := state.NewWorld(loaded)
+		defer world.Close()
+
+		ctx := &Context{ActorID: "player:alice"}
+		if _, err := NewPobackHandler(world)(ctx, ResolvedCommand{Args: []string{"동", "고블린"}, Values: []int64{1, 1}}); err != nil {
+			t.Fatalf("handler() error = %v", err)
+		}
+		alice, _ := world.Creature("creature:alice")
+		// 53 dmg out of 80 hpMax on 800 exp -> (53 * 800) / 80 = 530 blunt proficiency.
+		if got := alice.Properties["proficiency/blunt"]; got != "530" {
+			t.Fatalf("alice proficiency/blunt = %q, want %q", got, "530")
+		}
+	})
+
+	t.Run("failure applies befuddled and charmed cooldowns to actor", func(t *testing.T) {
+		withAttackRolls(t, 22)
+		loaded := pobackWorld(t)
+		alice := loaded.Creatures["creature:alice"]
+		alice.Stats["thaco"] = 10
+		alice.Stats["intelligence"] = 10
+		alice.Stats["dexterity"] = 10 // chance = 20 - 10 = 10 -> penalty = 10 (50s befuddled, 30s charmed)
+		loaded.Creatures[alice.ID] = alice
+		world := state.NewWorld(loaded)
+		defer world.Close()
+
+		ctx := &Context{ActorID: "player:alice"}
+		if _, err := NewPobackHandler(world)(ctx, ResolvedCommand{Args: []string{"동", "고블린"}, Values: []int64{1, 1}}); err != nil {
+			t.Fatalf("handler() error = %v", err)
+		}
+		now := time.Now().Unix()
+		for _, key := range []string{"befuddled", "charmed"} {
+			if remaining, ready, err := world.UseCreatureCooldown("creature:alice", key, now, 0); err != nil {
+				t.Fatalf("UseCreatureCooldown(%q) error = %v", key, err)
+			} else if ready || remaining <= 0 {
+				t.Fatalf("alice %s cooldown ready/remaining = %v/%d, want active failure stun cooldown", key, ready, remaining)
+			}
+		}
+	})
 }

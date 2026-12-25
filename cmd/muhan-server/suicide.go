@@ -3,7 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"time"
@@ -192,7 +192,7 @@ func (s serverSuicideSink) logfOrDefault(format string, args ...any) {
 		s.logf(format, args...)
 		return
 	}
-	log.Printf(format, args...)
+	slog.Info(fmt.Sprintf(format, args...))
 }
 
 func serverSuicidePlayerName(playerID model.PlayerID, player model.Player) string {

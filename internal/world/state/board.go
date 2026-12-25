@@ -1,7 +1,8 @@
 package state
 
 import (
-	"log"
+	"fmt"
+	"log/slog"
 	"time"
 )
 
@@ -40,7 +41,7 @@ func (w *World) QueueBoardSave(boardDir string, familyID int) {
 			return
 		default:
 			w.saveQueueMu.RUnlock()
-			log.Printf("[PERSIST] WARN QueueBoardSave fallback sync (queue full) for board=%s fam=%d", boardDir, familyID)
+			slog.Warn(fmt.Sprintf("[PERSIST] WARN QueueBoardSave fallback sync (queue full) for board=%s fam=%d", boardDir, familyID))
 		}
 	} else {
 		w.saveQueueMu.RUnlock()
@@ -48,7 +49,7 @@ func (w *World) QueueBoardSave(boardDir string, familyID int) {
 
 	if boardDir != "" {
 		if err := w.SaveBoardPosts(boardDir); err != nil {
-			log.Printf("[PERSIST] ERROR fallback SaveBoardPosts %s: %v", boardDir, err)
+			slog.Error(fmt.Sprintf("[PERSIST] ERROR fallback SaveBoardPosts %s: %v", boardDir, err))
 		}
 	}
 	if familyID > 0 {

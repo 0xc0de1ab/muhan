@@ -56,8 +56,8 @@ func (w *World) CheckCreatureItems(creatureID model.CreatureID) {
 	if w == nil {
 		return
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	creature, ok := w.creatures[creatureID]
 	if !ok {

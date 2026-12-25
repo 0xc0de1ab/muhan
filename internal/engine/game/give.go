@@ -3,7 +3,7 @@ package game
 import (
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
@@ -292,11 +292,11 @@ func giveObject(
 		}
 	} else if saver, ok := world.(interface{ SavePlayer(model.PlayerID) error }); ok {
 		if err := saver.SavePlayer(actorPlayer.ID); err != nil {
-			log.Printf("[PERSIST] ERROR give fallback SavePlayer actor: %v", err)
+			slog.Error(fmt.Sprintf("[PERSIST] ERROR give fallback SavePlayer actor: %v", err))
 		}
 		if target.Player.ID != "" {
 			if err := saver.SavePlayer(target.Player.ID); err != nil {
-				log.Printf("[PERSIST] ERROR give fallback SavePlayer target: %v", err)
+				slog.Error(fmt.Sprintf("[PERSIST] ERROR give fallback SavePlayer target: %v", err))
 			}
 		}
 	}
@@ -352,11 +352,11 @@ func giveMoney(
 	// B: Auto-save after successful money give
 	if saver, ok := world.(interface{ SavePlayer(model.PlayerID) error }); ok {
 		if err := saver.SavePlayer(actorPlayer.ID); err != nil {
-			log.Printf("[PERSIST] ERROR give money SavePlayer actor: %v", err)
+			slog.Error(fmt.Sprintf("[PERSIST] ERROR give money SavePlayer actor: %v", err))
 		}
 		if targetIsPlayer && target.Player.ID != "" {
 			if err := saver.SavePlayer(target.Player.ID); err != nil {
-				log.Printf("[PERSIST] ERROR give money SavePlayer target: %v", err)
+				slog.Error(fmt.Sprintf("[PERSIST] ERROR give money SavePlayer target: %v", err))
 			}
 		}
 	}
@@ -1096,7 +1096,7 @@ func completeQuestDelivery(ctx *enginecmd.Context, world GiveWorld, actorC model
 		SetCreatureProperty(model.CreatureID, string, string) (model.Creature, error)
 	}); ok {
 		if _, err := setter.SetCreatureProperty(actorC.ID, questCompletionKey(questNum), "1"); err != nil {
-			log.Printf("quest set prop: %v", err)
+			slog.Error(fmt.Sprintf("quest set prop: %v", err))
 		}
 	}
 

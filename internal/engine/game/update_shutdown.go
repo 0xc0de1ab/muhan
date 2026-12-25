@@ -2,7 +2,7 @@ package game
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 )
 
 // UpdateShutdownWorld defines the interface required by UpdateShutdown.
@@ -72,9 +72,9 @@ func UpdateShutdown(world UpdateShutdownWorld, t int64) {
 		// which only does perm-tagged). C equiv was resave_all_rom(1)+save_all_ply before abrupt exit.
 		if flusher, ok := world.(interface{ FlushActivePlayersAndBanks() error }); ok {
 			if err := flusher.FlushActivePlayersAndBanks(); err != nil {
-				log.Printf("[PERSIST] ERROR timer shutdown FlushActivePlayersAndBanks: %v", err)
+				slog.Error(fmt.Sprintf("[PERSIST] ERROR timer shutdown FlushActivePlayersAndBanks: %v", err))
 			} else {
-				log.Printf("[PERSIST] INFO timer shutdown full flush complete (players+banks+rooms via FlushActive)")
+				slog.Info("[PERSIST] INFO timer shutdown full flush complete (players+banks+rooms via FlushActive)")
 			}
 		} else {
 			// fallback (for some tests/mocks)
@@ -83,7 +83,7 @@ func UpdateShutdown(world UpdateShutdownWorld, t int64) {
 		}
 		if boardFlusher, ok := world.(interface{ FlushDirtyBoardsAndFamilyNews(int64) error }); ok {
 			if err := boardFlusher.FlushDirtyBoardsAndFamilyNews(0); err != nil {
-				log.Printf("[PERSIST] ERROR timer shutdown FlushDirtyBoardsAndFamilyNews: %v", err)
+				slog.Error(fmt.Sprintf("[PERSIST] ERROR timer shutdown FlushDirtyBoardsAndFamilyNews: %v", err))
 			}
 		}
 		world.DisconnectAll()

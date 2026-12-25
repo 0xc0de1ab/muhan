@@ -303,6 +303,9 @@ func bashMaybeSpendWield(
 	if err := world.MoveObject(weapon.ID, model.ObjectLocation{CreatureID: actor.ID, Slot: "inventory"}); err != nil {
 		return model.ObjectInstance{}, false, err
 	}
+	if err := recalculateActorTHACOAfterWieldRemoval(world, actor.ID, weapon.ID, true); err != nil {
+		return model.ObjectInstance{}, false, err
+	}
 	ctx.WriteString(name + krtext.Particle(name, '1') + " 부서져 버렸습니다.\n")
 	return weapon, true, nil
 }

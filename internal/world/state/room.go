@@ -36,8 +36,8 @@ func (w *World) Room(id model.RoomID) (model.Room, bool) {
 	if w == nil {
 		return model.Room{}, false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	_, room, ok := w.resolveRoomLocked(id)
 	if !ok {
@@ -82,8 +82,8 @@ func (w *World) AllRoomIDs() []model.RoomID {
 	if w == nil {
 		return nil
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	ids := make([]model.RoomID, 0, len(w.rooms))
 	for id := range w.rooms {
@@ -111,8 +111,8 @@ func (w *World) RemoveMarriageInvite(specialID model.SpecialID, name string) (bo
 		return false, fmt.Errorf("remove marriage invite %d: name is required", specialID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	invites := w.marriageInvites[specialID]
 	match := -1
@@ -285,8 +285,8 @@ func (w *World) MoveCreatureToRoom(creatureID model.CreatureID, roomID model.Roo
 		return fmt.Errorf("move creature %q to room: room id is required", creatureID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	creature, ok := w.creatures[creatureID]
 	if !ok {
@@ -348,8 +348,8 @@ func (w *World) MoveObject(objectID model.ObjectInstanceID, location model.Objec
 		return fmt.Errorf("move object %q: location: %w", objectID, err)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	object, ok := w.objects[objectID]
 	if !ok {
@@ -412,8 +412,8 @@ func (w *World) DropCreatureGoldToRoom(creatureID model.CreatureID, roomID model
 		return "", 0, false, fmt.Errorf("drop gold from %q to room %q: amount must be positive", creatureID, roomID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	creature, okCreature := w.creatures[creatureID]
 	if !okCreature {
@@ -516,8 +516,8 @@ func (w *World) SetExitFlag(roomID model.RoomID, exitName string, flag string, e
 		return model.Exit{}, fmt.Errorf("set exit %q flag: flag is required", exitName)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	room, ok := w.rooms[roomID]
 	if !ok {
@@ -541,8 +541,8 @@ func (w *World) TouchExitTimer(roomID model.RoomID, exitName string, nowUnix int
 	if w == nil {
 		return model.Exit{}, fmt.Errorf("touch exit %q timer: world state is nil", exitName)
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	room, exitIndex, err := w.findExitForUpdateLocked(roomID, exitName, "touch")
 	if err != nil {
@@ -562,8 +562,8 @@ func (w *World) CheckRoomExits(roomID model.RoomID, nowUnix int64) error {
 	if roomID.IsZero() {
 		return fmt.Errorf("check exits: room id is required")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	if _, ok := w.rooms[roomID]; !ok {
 		return fmt.Errorf("check exits in room %q: room not found", roomID)
@@ -581,8 +581,8 @@ func (w *World) UnlockExitWithKey(roomID model.RoomID, exitName string, keyID mo
 		return model.Exit{}, model.ObjectInstance{}, fmt.Errorf("unlock exit %q: key id is required", exitName)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	room, exitIndex, err := w.findExitForUpdateLocked(roomID, exitName, "unlock")
 	if err != nil {
@@ -626,8 +626,8 @@ func (w *World) LockExitWithKey(roomID model.RoomID, exitName string, keyID mode
 		return model.Exit{}, model.ObjectInstance{}, fmt.Errorf("lock exit %q: key id is required", exitName)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	room, exitIndex, err := w.findExitForUpdateLocked(roomID, exitName, "lock")
 	if err != nil {
@@ -1163,8 +1163,8 @@ func (w *World) PurgeRoom(roomID model.RoomID) error {
 		return fmt.Errorf("purge room %q: world state is nil", roomID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	resolvedRoomID, room, ok := w.resolveRoomLocked(roomID)
 	if !ok {

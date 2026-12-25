@@ -789,7 +789,7 @@ func NewTransExpHandler(world TransExpWorld) Handler {
 		}
 
 		targetClass := creatureClass(targetCrt)
-		targetLevel := creatureStat(targetCrt, "level")
+		targetLevel := attackCreatureLevel(targetCrt)
 		if targetLevel > 80 || targetClass == model.ClassInvincible {
 			ctx.WriteString("당신은 그사람에게 경험치를 줄 수 없습니다.")
 			return StatusDefault, nil

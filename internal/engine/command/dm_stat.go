@@ -619,7 +619,7 @@ func renderStatCrt(ctx *Context, player model.Player, c model.Creature) string {
 	raceName := creatureRaceName(c)
 	className := creatureClassName(classVal)
 
-	fmt.Fprintf(&b, "레벨: %-20d       종족: %s\n", c.Level, raceName)
+	fmt.Fprintf(&b, "레벨: %-20d       종족: %s\n", attackCreatureLevel(c), raceName)
 	fmt.Fprintf(&b, "직업: %-20s       성향: %s %d\n\n", className, alignStr, alignVal)
 
 	gold := dmCreatureStat(c, "gold")

@@ -2,7 +2,8 @@ package state
 
 import (
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"math/rand"
 	"slices"
 	"strconv"
@@ -42,13 +43,9 @@ type TrapState struct {
 
 // World is a mutable runtime view of the loaded world data.
 type World struct {
-	roomsMu           sync.RWMutex
-	playersMu         sync.RWMutex
-	creaturesMu       sync.RWMutex
-	objectsMu         sync.RWMutex
-	banksMu           sync.RWMutex
-	familiesMu        sync.RWMutex
-	miscMu            sync.RWMutex
+	// mu guards all world state. The *Dirty maps (dirtyMu) and the save queue
+	// (saveQueueMu) have their own locks so they can be used while mu is held.
+	mu                sync.RWMutex
 	rooms             map[model.RoomID]model.Room
 	players           map[model.PlayerID]model.Player
 	creatures         map[model.CreatureID]model.Creature
@@ -123,6 +120,11 @@ type World struct {
 	familyNewsDirtySeq map[int]uint64
 	dirtyMu            sync.Mutex // protects only the *Dirty maps
 
+	// saveFileMu makes a player/bank/room sidecar's snapshot and its file write
+	// one step, so of two concurrent saves (game loop and background saver) the
+	// older snapshot can never replace the newer file.
+	saveFileMu sync.Mutex
+
 	// B: Minimal background save queue (C phase start)
 	boardFileMu sync.Mutex
 	saveQueueMu sync.RWMutex
@@ -136,14 +138,16 @@ type saveRequest struct {
 	bankID   model.BankID
 	boardDir string // C: for board posts sidecar
 	familyID int    // C: for family news sidecar
-	done     chan struct{}
+	// flushDirty asks for everything currently marked dirty to be persisted.
+	flushDirty bool
+	done       chan struct{}
 }
 
 // BroadcastAll broadcasts a message to all connected sessions.
 func (w *World) BroadcastAll(message string) error {
-	w.rLockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
 	fn := w.BroadcastAllFunc
-	w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RUnlock()
 	if fn != nil {
 		return fn(message)
 	}
@@ -152,15 +156,15 @@ func (w *World) BroadcastAll(message string) error {
 
 // SetDBRoot sets the database root path for dynamic loading.
 func (w *World) SetDBRoot(root string) {
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	w.dbRoot = root
 }
 
 // DBRoot returns the database root path.
 func (w *World) DBRoot() string {
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	return w.dbRoot
 }
 
@@ -277,8 +281,8 @@ func (w *World) Families() []model.Family {
 	if w == nil {
 		return nil
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	families := make([]model.Family, 0, len(w.families))
 	for _, family := range w.families {
@@ -1044,6 +1048,43 @@ func (w *World) FlushSaveQueue() {
 	<-done
 }
 
+// QueueFlushDirty asks the background saver to persist everything marked
+// dirty, keeping those file writes off the caller's goroutine. It reports false
+// when the request could not be queued (queue full or saver closed); the
+// entries then simply stay dirty.
+func (w *World) QueueFlushDirty() bool {
+	if w == nil {
+		return false
+	}
+	w.saveQueueMu.RLock()
+	defer w.saveQueueMu.RUnlock()
+	if w.saveClosed || w.saveQueue == nil {
+		return false
+	}
+	select {
+	case w.saveQueue <- saveRequest{flushDirty: true}:
+		return true
+	default:
+		return false
+	}
+}
+
+// flushDirty persists every dirty player, bank, room, board and family news
+// entry. An entry whose save fails stays dirty and is retried on the next flush.
+func (w *World) flushDirty() {
+	if err := w.FlushDirtyPlayersAndBanks(0); err != nil {
+		slog.Warn(fmt.Sprintf("[PERSIST] WARN periodic FlushDirtyPlayersAndBanks: %v", err))
+	}
+	// D: Also flush any rooms whose floor objects changed (drops, pickups, deaths)
+	if err := w.FlushDirtyRoomObjects(0); err != nil {
+		slog.Warn(fmt.Sprintf("[PERSIST] WARN periodic FlushDirtyRoomObjects: %v", err))
+	}
+	// C: Board posts + family news dirty flush (Package C)
+	if err := w.FlushDirtyBoardsAndFamilyNews(0); err != nil {
+		slog.Warn(fmt.Sprintf("[PERSIST] WARN periodic FlushDirtyBoardsAndFamilyNews: %v", err))
+	}
+}
+
 // Close gracefully stops the background saver and cleans up resources.
 func (w *World) Close() {
 	if w == nil {
@@ -1095,7 +1136,7 @@ func (w *World) syncVerifyFamilyNewsSaved(familyID int) {
 		return
 	}
 	if _, ok, err := LoadFamilyNews(dbRoot, familyID); err != nil {
-		log.Printf("[PERSIST] background LoadFamilyNews %d failed: %v", familyID, err)
+		slog.Error(fmt.Sprintf("[PERSIST] background LoadFamilyNews %d failed: %v", familyID, err))
 	} else if ok {
 		w.dirtyMu.Lock()
 		if w.familyNewsDirtySeq[familyID] == seq {
@@ -1119,7 +1160,7 @@ func (w *World) QueueSave(playerID model.PlayerID, bankID model.BankID) {
 			return
 		default:
 			w.saveQueueMu.RUnlock()
-			log.Printf("[PERSIST] WARN QueueSave fallback sync (queue full) for player=%s bank=%s", playerID, bankID)
+			slog.Warn(fmt.Sprintf("[PERSIST] WARN QueueSave fallback sync (queue full) for player=%s bank=%s", playerID, bankID))
 		}
 	} else {
 		w.saveQueueMu.RUnlock()
@@ -1127,108 +1168,12 @@ func (w *World) QueueSave(playerID model.PlayerID, bankID model.BankID) {
 
 	if !playerID.IsZero() {
 		if err := w.SavePlayer(playerID); err != nil {
-			log.Printf("[PERSIST] ERROR fallback SavePlayer %s: %v", playerID, err)
+			slog.Error(fmt.Sprintf("[PERSIST] ERROR fallback SavePlayer %s: %v", playerID, err))
 		}
 	}
 	if bankID != "" {
 		if err := w.SaveBank(bankID); err != nil {
-			log.Printf("[PERSIST] ERROR fallback SaveBank %s: %v", bankID, err)
+			slog.Error(fmt.Sprintf("[PERSIST] ERROR fallback SaveBank %s: %v", bankID, err))
 		}
-	}
-}
-
-func (w *World) lockDomains(players, rooms, creatures, objects, banks, families, misc bool) {
-	if misc {
-		w.miscMu.Lock()
-	}
-	if families {
-		w.familiesMu.Lock()
-	}
-	if banks {
-		w.banksMu.Lock()
-	}
-	if objects {
-		w.objectsMu.Lock()
-	}
-	if creatures {
-		w.creaturesMu.Lock()
-	}
-	if rooms {
-		w.roomsMu.Lock()
-	}
-	if players {
-		w.playersMu.Lock()
-	}
-}
-
-func (w *World) unlockDomains(players, rooms, creatures, objects, banks, families, misc bool) {
-	if players {
-		w.playersMu.Unlock()
-	}
-	if rooms {
-		w.roomsMu.Unlock()
-	}
-	if creatures {
-		w.creaturesMu.Unlock()
-	}
-	if objects {
-		w.objectsMu.Unlock()
-	}
-	if banks {
-		w.banksMu.Unlock()
-	}
-	if families {
-		w.familiesMu.Unlock()
-	}
-	if misc {
-		w.miscMu.Unlock()
-	}
-}
-
-func (w *World) rLockDomains(players, rooms, creatures, objects, banks, families, misc bool) {
-	if misc {
-		w.miscMu.RLock()
-	}
-	if families {
-		w.familiesMu.RLock()
-	}
-	if banks {
-		w.banksMu.RLock()
-	}
-	if objects {
-		w.objectsMu.RLock()
-	}
-	if creatures {
-		w.creaturesMu.RLock()
-	}
-	if rooms {
-		w.roomsMu.RLock()
-	}
-	if players {
-		w.playersMu.RLock()
-	}
-}
-
-func (w *World) rUnlockDomains(players, rooms, creatures, objects, banks, families, misc bool) {
-	if players {
-		w.playersMu.RUnlock()
-	}
-	if rooms {
-		w.roomsMu.RUnlock()
-	}
-	if creatures {
-		w.creaturesMu.RUnlock()
-	}
-	if objects {
-		w.objectsMu.RUnlock()
-	}
-	if banks {
-		w.banksMu.RUnlock()
-	}
-	if families {
-		w.familiesMu.RUnlock()
-	}
-	if misc {
-		w.miscMu.RUnlock()
 	}
 }

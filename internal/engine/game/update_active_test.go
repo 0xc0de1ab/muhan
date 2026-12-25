@@ -5,8 +5,11 @@ import (
 	"strings"
 	"testing"
 
+	enginecmd "github.com/0xc0de1ab/muhan/internal/engine/command"
 	"github.com/0xc0de1ab/muhan/internal/session"
+	worldload "github.com/0xc0de1ab/muhan/internal/world/load"
 	"github.com/0xc0de1ab/muhan/internal/world/model"
+	"github.com/0xc0de1ab/muhan/internal/world/state"
 )
 
 type recordedDamage struct {
@@ -107,6 +110,11 @@ func (m *mockUpdateActiveWorld) ActiveCreatures() []model.Creature {
 func (m *mockUpdateActiveWorld) Creature(id model.CreatureID) (model.Creature, bool) {
 	c, ok := m.creatures[id]
 	return c, ok
+}
+
+func (m *mockUpdateActiveWorld) CreatureIsPlayer(id model.CreatureID) bool {
+	c, ok := m.creatures[id]
+	return ok && (c.Kind == model.CreatureKindPlayer || !c.PlayerID.IsZero())
 }
 
 func (m *mockUpdateActiveWorld) Player(id model.PlayerID) (model.Player, bool) {
@@ -4197,5 +4205,427 @@ func TestAnyEnemyOnline(t *testing.T) {
 	world.activeSessions = nil
 	if anyEnemyOnline(world, mon) {
 		t.Fatal("anyEnemyOnline = true, want false after hated player logged off")
+	}
+}
+
+func TestPlayerRetaliateRespectsMENONLAndAppliesSpaladinMultiplier(t *testing.T) {
+	// 1. MENONL blocks unarmed retaliation.
+	world := newMockUpdateActiveWorld()
+	player := model.Player{ID: "player:1", CreatureID: "pc:1", RoomID: "room:1", DisplayName: "무적자"}
+	pc := model.Creature{
+		ID: "pc:1", RoomID: "room:1", DisplayName: "무적자", Kind: model.CreatureKindPlayer, PlayerID: "player:1",
+		Level:    50,
+		Metadata: model.Metadata{Tags: []string{"SPALADIN"}},
+		Stats:    map[string]int{"class": model.ClassInvincible, "level": 50, "hpCurrent": 500, "thaco": -50, "nDice": 1, "sDice": 1, "pDice": 10},
+	}
+	mon := model.Creature{
+		ID: "mon:1", RoomID: "room:1", DisplayName: "카오스", Kind: model.CreatureKindMonster,
+		Metadata: model.Metadata{Tags: []string{"MENONL"}},
+		Stats:    map[string]int{"hpCurrent": 1000, "hpMax": 1000, "armor": 0},
+	}
+	world.players[player.ID] = player
+	world.creatures[pc.ID] = pc
+	world.creatures[mon.ID] = mon
+	world.rooms["room:1"] = model.Room{ID: "room:1", PlayerIDs: []model.PlayerID{player.ID}, CreatureIDs: []model.CreatureID{pc.ID, mon.ID}}
+	world.activeSessions = []ActiveSession{{ID: "s1", ActorID: string(player.ID)}}
+
+	playerRetaliate(world, player, mon, 2000)
+	if got := world.creatures[mon.ID].Stats["hpCurrent"]; got != 1000 {
+		t.Fatalf("MENONL monster hp = %d after unarmed retaliate, want 1000", got)
+	}
+	if !strings.Contains(strings.Join(world.writtenTexts["s1"], ""), "아무 소용이 없습니다") {
+		t.Fatalf("expected MENONL deflect message, got %v", world.writtenTexts["s1"])
+	}
+
+	// 2. SPALADIN with +1 sword hits with 1..8x multiplier (scripted roll: hit=30, dice=1, mult=8 -> 11*8*0.9=79).
+	withGamePursuitRolls(t, 30, 1, 8)
+	sword := model.ObjectInstance{
+		ID:         "obj:sword",
+		Properties: map[string]string{"nDice": "1", "sDice": "1", "pDice": "10", "adjustment": "5", "type": "1"},
+	}
+	world.objects[sword.ID] = sword
+	pc.Equipment = map[string]model.ObjectInstanceID{"wield": sword.ID}
+	world.creatures[pc.ID] = pc
+	world.writtenTexts["s1"] = nil
+
+	playerRetaliate(world, player, mon, 2001)
+	if got, want := world.creatures[mon.ID].Stats["hpCurrent"], 1000-79; got != want {
+		t.Fatalf("SPALADIN retaliate hp = %d, want %d (79 dmg = 11 * 8 * 0.9)", got, want)
+	}
+	if !strings.Contains(strings.Join(world.writtenTexts["s1"], ""), "(x8)") {
+		t.Fatalf("expected (x8) output, got %v", world.writtenTexts["s1"])
+	}
+}
+
+func TestLoopRetaliateKillGrantsGroupXPBonus(t *testing.T) {
+	// playerRetaliate recalculates THAC0 from class and level, so the fixture's
+	// thaco does not guarantee a hit: pin the to-hit roll to its maximum.
+	withGamePursuitRolls(t, 30)
+	loaded := worldload.NewWorld()
+	loaded.Rooms["room:1"] = model.Room{
+		ID:          "room:1",
+		DisplayName: "사냥터",
+		PlayerIDs:   []model.PlayerID{"player:leader", "player:tagger"},
+		CreatureIDs: []model.CreatureID{"crt:leader", "crt:tagger", "crt:mob"},
+	}
+	loaded.Rooms["room:2"] = model.Room{
+		ID:          "room:2",
+		DisplayName: "로비",
+		PlayerIDs:   []model.PlayerID{"player:a2", "player:a3"},
+		CreatureIDs: []model.CreatureID{"crt:a2", "crt:a3"},
+	}
+	for _, spec := range []struct {
+		pid, cid, name string
+		rid            model.RoomID
+	}{
+		{"player:leader", "crt:leader", "리더", "room:1"},
+		{"player:tagger", "crt:tagger", "태거", "room:1"},
+		{"player:a2", "crt:a2", "앵커2", "room:2"},
+		{"player:a3", "crt:a3", "앵커3", "room:2"},
+	} {
+		loaded.Players[model.PlayerID(spec.pid)] = model.Player{
+			ID: model.PlayerID(spec.pid), DisplayName: spec.name, RoomID: spec.rid, CreatureID: model.CreatureID(spec.cid),
+		}
+		loaded.Creatures[model.CreatureID(spec.cid)] = model.Creature{
+			ID: model.CreatureID(spec.cid), Kind: model.CreatureKindPlayer, PlayerID: model.PlayerID(spec.pid),
+			DisplayName: spec.name, RoomID: spec.rid, Level: 20,
+			Stats: map[string]int{"class": model.ClassBarbarian, "level": 20, "hpCurrent": 200, "hpMax": 200, "thaco": -50, "nDice": 1, "sDice": 1, "pDice": 100, "experience": 0},
+		}
+	}
+	loaded.Creatures["crt:mob"] = model.Creature{
+		ID: "crt:mob", Kind: model.CreatureKindMonster, DisplayName: "배트맨", RoomID: "room:1",
+		Stats: map[string]int{"hpCurrent": 90, "hpMax": 100, "armor": 0, "experience": 1000},
+	}
+
+	w := state.NewWorld(loaded)
+	defer w.Close()
+	// Tagger already dealt 10 damage; leader finishes remaining 90 via retaliation!
+	if err := w.RecordCreatureDamage("crt:mob", "crt:tagger", 10); err != nil {
+		t.Fatal(err)
+	}
+	gm := NewGroupMemory()
+	gm.Follow("player:tagger", "player:leader")
+	gm.Follow("player:a2", "player:leader")
+	gm.Follow("player:a3", "player:leader")
+
+	loop := NewLoop(enginecmd.Dispatcher{}, WithWorld(w), WithGroupMemory(gm))
+	if err := loop.RegisterSession("s-leader", make(chan session.Command, 1), "player:leader"); err != nil {
+		t.Fatal(err)
+	}
+	activeWorld := &loopUpdateActiveWorld{w: w, l: loop}
+	leader, _ := w.Player("player:leader")
+	mob, _ := w.Creature("crt:mob")
+
+	playerRetaliate(activeWorld, leader, mob, 3000)
+
+	leaderCrt, _ := w.Creature("crt:leader")
+	// 90/100 of 1000 = 900 base + 900 group bonus (followerCount=3) = 1800 XP!
+	if got := leaderCrt.Stats["experience"]; got != 1800 {
+		t.Fatalf("leader experience after retaliate kill = %d, want 1800 (2.0x group XP)", got)
+	}
+}
+
+func TestMonsterStatusEffectsSyncCreatureTagsAndReflectKillGrantsGroupXP(t *testing.T) {
+	// 1. Monster spells (blind, silence, fear) must sync tags onto BOTH Player and Creature.
+	world := newMockUpdateActiveWorld()
+	caster := model.Creature{
+		ID:          "monster:boss",
+		RoomID:      "room:1",
+		DisplayName: "마왕",
+		Level:       120,
+		Stats: map[string]int{
+			"class": model.ClassDM, "mpCurrent": 100, "mpMax": 100, "intelligence": 45,
+		},
+	}
+	pc := model.Creature{
+		ID:          "crt:hero",
+		RoomID:      "room:1",
+		DisplayName: "영웅",
+		Level:       40,
+		Stats:       map[string]int{"hpCurrent": 200, "hpMax": 200},
+	}
+	player := model.Player{ID: "player:hero", CreatureID: pc.ID, RoomID: "room:1", DisplayName: "영웅"}
+	world.creatures[caster.ID] = caster
+	world.creatures[pc.ID] = pc
+	world.players[player.ID] = player
+	world.rooms["room:1"] = model.Room{ID: "room:1", PlayerIDs: []model.PlayerID{player.ID}}
+
+	withGamePursuitRolls(t, 1, 1, 1, 1, 1, 1)
+	if got := monsterCastBlindSpell(world, caster, player, 1000); got != 1 {
+		t.Fatalf("monsterCastBlindSpell = %d, want 1", got)
+	}
+	if got := monsterCastSilenceSpell(world, caster, player, 1001); got != 1 {
+		t.Fatalf("monsterCastSilenceSpell = %d, want 1", got)
+	}
+	if got := monsterCastFearSpell(world, caster, player, 1002); got != 1 {
+		t.Fatalf("monsterCastFearSpell = %d, want 1", got)
+	}
+	updatedPC, _ := world.Creature(pc.ID)
+	for _, wantTag := range []string{"PBLIND", "PSILNC", "PFEARS"} {
+		if !creatureHasAnyFlag(updatedPC, wantTag) {
+			t.Fatalf("creature tags = %+v, missing %s", updatedPC.Metadata.Tags, wantTag)
+		}
+	}
+
+	// 2. PREFLECT reflect kill must invoke FinalizeMonsterDeathForActor and award 2.0x Group XP.
+	loaded := worldload.NewWorld()
+	loaded.Rooms["room:1"] = model.Room{
+		ID:          "room:1",
+		DisplayName: "사냥터",
+		PlayerIDs:   []model.PlayerID{"player:leader", "player:tagger"},
+		CreatureIDs: []model.CreatureID{"crt:leader", "crt:tagger", "crt:mob"},
+	}
+	loaded.Rooms["room:2"] = model.Room{
+		ID:          "room:2",
+		DisplayName: "로비",
+		PlayerIDs:   []model.PlayerID{"player:a2", "player:a3"},
+		CreatureIDs: []model.CreatureID{"crt:a2", "crt:a3"},
+	}
+	for _, spec := range []struct {
+		pid, cid, name string
+		rid            model.RoomID
+		tags           []string
+	}{
+		{"player:leader", "crt:leader", "리더", "room:1", []string{"PREFLECT"}},
+		{"player:tagger", "crt:tagger", "태거", "room:1", nil},
+		{"player:a2", "crt:a2", "앵커2", "room:2", nil},
+		{"player:a3", "crt:a3", "앵커3", "room:2", nil},
+	} {
+		loaded.Players[model.PlayerID(spec.pid)] = model.Player{
+			ID: model.PlayerID(spec.pid), DisplayName: spec.name, RoomID: spec.rid, CreatureID: model.CreatureID(spec.cid),
+			Metadata: model.Metadata{Tags: append([]string(nil), spec.tags...)},
+		}
+		loaded.Creatures[model.CreatureID(spec.cid)] = model.Creature{
+			ID: model.CreatureID(spec.cid), Kind: model.CreatureKindPlayer, PlayerID: model.PlayerID(spec.pid),
+			DisplayName: spec.name, RoomID: spec.rid, Level: 100,
+			Metadata: model.Metadata{Tags: append([]string(nil), spec.tags...)},
+			Stats:    map[string]int{"class": model.ClassInvincible, "level": 100, "hpCurrent": 500, "hpMax": 500, "thaco": -100, "armor": 0, "experience": 0},
+		}
+	}
+	loaded.Creatures["crt:mob"] = model.Creature{
+		ID: "crt:mob", Kind: model.CreatureKindMonster, DisplayName: "늑대", RoomID: "room:1",
+		Stats: map[string]int{"hpCurrent": 10, "hpMax": 100, "thaco": 1, "armor": -2000, "pDice": 20, "experience": 1000},
+	}
+
+	w := state.NewWorld(loaded)
+	defer w.Close()
+	if err := w.RecordCreatureDamage("crt:mob", "crt:tagger", 90); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.AddEnemy("crt:mob", "crt:leader"); err != nil {
+		t.Fatal(err)
+	}
+	gm := NewGroupMemory()
+	gm.Follow("player:tagger", "player:leader")
+	gm.Follow("player:a2", "player:leader")
+	gm.Follow("player:a3", "player:leader")
+
+	loop := NewLoop(enginecmd.Dispatcher{}, WithWorld(w), WithGroupMemory(gm))
+	if err := loop.RegisterSession("s-leader", make(chan session.Command, 1), "player:leader"); err != nil {
+		t.Fatal(err)
+	}
+	activeWorld := &loopUpdateActiveWorld{w: w, l: loop}
+
+	// Prevent monster heal tick from raising hpCurrent before reflect check, then reflect-kill for 10 dmg.
+	_, _, _ = w.UseCreatureCooldown("crt:mob", "heal", 5000, 30)
+	// Deterministic rolls: monster hits (20), reflect triggers (1 <= chance2), counter-reflect triggers (1 <= chance2).
+	withGamePursuitRolls(t, 20, 1, 1)
+	UpdateActiveMonsters(activeWorld, 5000)
+
+	leaderCrt, _ := w.Creature("crt:leader")
+	// 10/100 of 1000 = 100 base + (100/5)*(3+1) = 80 group bonus = 180 XP (vs 100 without FinalizeMonsterDeathForActor)!
+	if got := leaderCrt.Stats["experience"]; got != 180 {
+		t.Fatalf("leader experience after PREFLECT kill = %d, want 180 (group bonus XP)", got)
+	}
+}
+
+func TestMonsterSilenceAndFearSetPlayerEffectExpirations(t *testing.T) {
+	loaded := worldload.NewWorld()
+	loaded.Rooms["room:1"] = model.Room{
+		ID:          "room:1",
+		DisplayName: "방",
+		PlayerIDs:   []model.PlayerID{"player:alice"},
+		CreatureIDs: []model.CreatureID{"crt:alice", "crt:mob"},
+	}
+	loaded.Players["player:alice"] = model.Player{
+		ID:          "player:alice",
+		DisplayName: "Alice",
+		CreatureID:  "crt:alice",
+		RoomID:      "room:1",
+	}
+	loaded.Creatures["crt:alice"] = model.Creature{
+		ID:          "crt:alice",
+		Kind:        model.CreatureKindPlayer,
+		DisplayName: "Alice",
+		PlayerID:    "player:alice",
+		RoomID:      "room:1",
+		Stats:       map[string]int{"hpCurrent": 100, "hpMax": 100, "level": 10},
+		Metadata:    model.Metadata{Tags: []string{"PRMAGI"}},
+	}
+	loaded.Creatures["crt:mob"] = model.Creature{
+		ID:          "crt:mob",
+		Kind:        model.CreatureKindMonster,
+		DisplayName: "도사",
+		RoomID:      "room:1",
+		Stats:       map[string]int{"class": model.ClassSubDM, "hpCurrent": 100, "hpMax": 100, "mpCurrent": 100, "mpMax": 100, "level": 30, "intelligence": 10},
+	}
+	w := state.NewWorld(loaded)
+	defer w.Close()
+	loop := NewLoop(enginecmd.Dispatcher{}, WithWorld(w))
+	if err := loop.RegisterSession("s-alice", make(chan session.Command, 4), "player:alice"); err != nil {
+		t.Fatal(err)
+	}
+	activeWorld := &loopUpdateActiveWorld{w: w, l: loop}
+	mob, _ := w.Creature("crt:mob")
+	aliceP, _ := w.Player("player:alice")
+
+	// Deterministic rolls: silence fail roll succeeds (1 <= chance), fear dur roll (1) + fail roll (1).
+	withGamePursuitRolls(t, 1, 1, 1)
+	monsterCastSilenceSpell(activeWorld, mob, aliceP, 5000)
+	// PRMAGI halves 3600 -> 1800 -> expires at 6800.
+	if exp, ok := w.GetEffectExpiration("crt:alice", "PSILNC"); !ok || exp != 6800 {
+		t.Fatalf("PSILNC expiration = %d/%v, want 6800/true", exp, ok)
+	}
+	mob, _ = w.Creature("crt:mob")
+	monsterCastFearSpell(activeWorld, mob, aliceP, 5000)
+	// PRMAGI halves (600 + 1*10) -> 305 -> expires at 5305.
+	if exp, ok := w.GetEffectExpiration("crt:alice", "PFEARS"); !ok || exp <= 5000 || exp >= 6200 {
+		t.Fatalf("PFEARS expiration = %d/%v, want custom PRMAGI-halved expiration", exp, ok)
+	}
+}
+
+func TestMonsterDissolveWeaponRecalculatesPlayerTHACO(t *testing.T) {
+	loaded := worldload.NewWorld()
+	loaded.Rooms["room:1"] = model.Room{
+		ID:          "room:1",
+		DisplayName: "방",
+		PlayerIDs:   []model.PlayerID{"player:alice"},
+		CreatureIDs: []model.CreatureID{"crt:alice", "crt:mob"},
+	}
+	loaded.Players["player:alice"] = model.Player{
+		ID:          "player:alice",
+		DisplayName: "Alice",
+		CreatureID:  "crt:alice",
+		RoomID:      "room:1",
+	}
+	loaded.ObjectPrototypes["proto:sword"] = model.ObjectPrototype{
+		ID:          "proto:sword",
+		Kind:        model.ObjectKindWeapon,
+		DisplayName: "마법검",
+		Properties:  map[string]string{"type": "1", "adjustment": "5"},
+	}
+	loaded.Objects["obj:sword"] = model.ObjectInstance{
+		ID:          "obj:sword",
+		PrototypeID: "proto:sword",
+		Location:    model.ObjectLocation{CreatureID: "crt:alice", Slot: "wield"},
+		Properties:  map[string]string{"type": "1", "adjustment": "5"},
+	}
+	loaded.Creatures["crt:alice"] = model.Creature{
+		ID:          "crt:alice",
+		Kind:        model.CreatureKindPlayer,
+		DisplayName: "Alice",
+		PlayerID:    "player:alice",
+		RoomID:      "room:1",
+		Level:       1,
+		Equipment:   map[string]model.ObjectInstanceID{"wield": "obj:sword"},
+		Stats:       map[string]int{"class": model.ClassFighter, "level": 1, "hpCurrent": 100, "hpMax": 100, "thaco": 15},
+	}
+	loaded.Creatures["crt:mob"] = model.Creature{
+		ID:          "crt:mob",
+		Kind:        model.CreatureKindMonster,
+		DisplayName: "해적",
+		RoomID:      "room:1",
+		Metadata:    model.Metadata{Tags: []string{"MDISIT"}},
+	}
+	w := state.NewWorld(loaded)
+	defer w.Close()
+	if err := w.RecalculateTHACO("crt:alice"); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := w.Creature("crt:alice")
+	loop := NewLoop(enginecmd.Dispatcher{}, WithWorld(w))
+	activeWorld := &loopUpdateActiveWorld{w: w, l: loop}
+	mob, _ := w.Creature("crt:mob")
+	aliceP, _ := w.Player("player:alice")
+
+	withGamePursuitRolls(t, 0)
+	if !legacyMonsterDissolveItem(activeWorld, mob, aliceP) {
+		t.Fatal("legacyMonsterDissolveItem() = false, want true")
+	}
+	after, _ := w.Creature("crt:alice")
+	if after.Stats["thaco"] != before.Stats["thaco"]+5 {
+		t.Fatalf("alice thaco before/after dissolve = %d/%d, want +5 worse after losing +5 sword", before.Stats["thaco"], after.Stats["thaco"])
+	}
+}
+
+func TestMonsterKillTriggersPANGELReviveInsteadOfPlayerDeath(t *testing.T) {
+	loaded := worldload.NewWorld()
+	loaded.Rooms["room:1"] = model.Room{
+		ID:          "room:1",
+		DisplayName: "방",
+		PlayerIDs:   []model.PlayerID{"player:alice"},
+		CreatureIDs: []model.CreatureID{"crt:alice", "crt:mob"},
+	}
+	loaded.Rooms["room:1008"] = model.Room{ID: "room:1008", DisplayName: "치료소"}
+	loaded.Players["player:alice"] = model.Player{
+		ID:          "player:alice",
+		DisplayName: "Alice",
+		CreatureID:  "crt:alice",
+		RoomID:      "room:1",
+		Metadata:    model.Metadata{Tags: []string{"PANGEL", "angel"}},
+	}
+	loaded.Creatures["crt:alice"] = model.Creature{
+		ID:          "crt:alice",
+		Kind:        model.CreatureKindPlayer,
+		DisplayName: "Alice",
+		PlayerID:    "player:alice",
+		RoomID:      "room:1",
+		Level:       50,
+		Metadata:    model.Metadata{Tags: []string{"PANGEL", "angel"}},
+		Stats:       map[string]int{"class": model.ClassMage, "level": 50, "hpCurrent": 10, "hpMax": 120, "mpCurrent": 50, "mpMax": 100},
+	}
+	loaded.Creatures["crt:mob"] = model.Creature{
+		ID:          "crt:mob",
+		Kind:        model.CreatureKindMonster,
+		DisplayName: "오크",
+		RoomID:      "room:1",
+		Stats:       map[string]int{"hpCurrent": 100, "hpMax": 100},
+	}
+	w := state.NewWorld(loaded)
+	defer w.Close()
+	w.SetEffectExpiration("crt:alice", "PANGEL", 9999)
+	loop := NewLoop(enginecmd.Dispatcher{}, WithWorld(w))
+	outCh := make(chan session.Command, 16)
+	if err := loop.RegisterSession("s-alice", outCh, "player:alice"); err != nil {
+		t.Fatal(err)
+	}
+	activeWorld := &loopUpdateActiveWorld{w: w, l: loop}
+	mob, _ := w.Creature("crt:mob")
+	aliceP, _ := w.Player("player:alice")
+
+	died := applyDamageToPlayer(activeWorld, aliceP, mob, 50)
+	if died {
+		t.Fatal("applyDamageToPlayer() returned died=true, want PANGEL revive")
+	}
+	afterPC, _ := w.Creature("crt:alice")
+	afterP, _ := w.Player("player:alice")
+	if afterPC.RoomID != "room:1" || afterP.RoomID != "room:1" {
+		t.Fatalf("player moved on PANGEL revive: pc=%s player=%s", afterPC.RoomID, afterP.RoomID)
+	}
+	if afterPC.Stats["hpCurrent"] != 120 {
+		t.Fatalf("hpCurrent after PANGEL revive = %d, want 120", afterPC.Stats["hpCurrent"])
+	}
+	if creatureHasAnyFlag(afterPC, "PANGEL", "angel") || hasAnyNormalizedFlag(afterP.Metadata.Tags, "PANGEL", "angel") {
+		t.Fatalf("PANGEL tag still set after spirit sacrifice: pc=%v player=%v", afterPC.Metadata.Tags, afterP.Metadata.Tags)
+	}
+	if _, ok := w.GetEffectExpiration("crt:alice", "PANGEL"); ok {
+		t.Fatal("PANGEL expiration was not deleted after spirit sacrifice")
+	}
+	var out strings.Builder
+	for len(outCh) > 0 {
+		out.WriteString((<-outCh).Write)
+	}
+	if !strings.Contains(out.String(), "애석하게도 정령이 당신을 대신해서 죽었습니다.") {
+		t.Fatalf("session output = %q, want PANGEL sacrifice message", out.String())
 	}
 }

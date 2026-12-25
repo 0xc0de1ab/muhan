@@ -95,7 +95,7 @@ func TestRepairHandlerRejectsInvalidConditions(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			world := state.NewWorld(repairTestWorld(t, tt.repairRoom, tt.props))
-	defer world.Close()
+			defer world.Close()
 			ctx := &Context{ActorID: "Alice"}
 			status, err := NewRepairHandler(world, repairTestRoll)(ctx, ResolvedCommand{Args: tt.args})
 			if err != nil {
@@ -472,4 +472,47 @@ func repairTestWorld(t *testing.T, repairRoom bool, objectProps map[string]strin
 		Properties:  props,
 	})
 	return loaded
+}
+
+type repairSaveTrackingWorld struct {
+	*state.World
+	dirty  []model.PlayerID
+	queued []model.PlayerID
+}
+
+func (w *repairSaveTrackingWorld) MarkPlayerDirty(playerID model.PlayerID) {
+	w.dirty = append(w.dirty, playerID)
+	w.World.MarkPlayerDirty(playerID)
+}
+
+func (w *repairSaveTrackingWorld) QueueSave(playerID model.PlayerID, bankID model.BankID) {
+	w.queued = append(w.queued, playerID)
+	w.World.QueueSave(playerID, bankID)
+}
+
+func TestRepairHandlerQueuesPlayerSaveOnRepairAndBreak(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		roll RepairRollFunc
+	}{
+		{name: "repaired", roll: repairTestRoll},
+		{name: "broken", roll: func(min, max int) int { return min }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			baseWorld := state.NewWorld(repairTestWorld(t, true, repairWeaponProps()))
+			defer baseWorld.Close()
+			world := &repairSaveTrackingWorld{World: baseWorld}
+			ctx := &Context{ActorID: "Alice"}
+			status, err := NewRepairHandler(world, tc.roll)(ctx, ResolvedCommand{Args: []string{"목검"}})
+			if err != nil {
+				t.Fatalf("handler error = %v", err)
+			}
+			if status != StatusDefault {
+				t.Fatalf("status = %d, want StatusDefault", status)
+			}
+			if len(world.dirty) != 1 || world.dirty[0] != "Alice" || len(world.queued) != 1 || world.queued[0] != "Alice" {
+				t.Fatalf("save queue = (dirty:%+v, queued:%+v), want [Alice]", world.dirty, world.queued)
+			}
+		})
+	}
 }

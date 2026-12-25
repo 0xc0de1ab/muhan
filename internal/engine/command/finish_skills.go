@@ -156,6 +156,7 @@ func NewScratchHandler(world ScratchWorld) Handler {
 			ctx.WriteString("당신은 죽으면서 몇가지 물건을 떨어뜨렸습니다.\n")
 		}
 
+		queueShopPlayerSave(world, viewer.PlayerID)
 		return StatusDefault, world.SetCreatureCooldown(actor.ID, scratchCooldownKey, now, int64(5+scratchPow2(result.count)))
 	}
 }

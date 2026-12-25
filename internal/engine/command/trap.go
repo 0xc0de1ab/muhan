@@ -232,7 +232,7 @@ func moveTrapClearPrepared(world MoveWorld, viewer LookViewer) error {
 }
 
 func moveTrapPitEffect(ctx *Context, world MoveWorld, viewer LookViewer, room model.Room, actor model.Creature) error {
-	if moveTrapActorHasAnyFlag(world, viewer, actor, "levitate", "levitation", "PLEVIT", "SLEVIT") {
+	if moveTrapActorHasAnyFlag(world, viewer, actor, "levitate", "levitation", "PLEVIT") {
 		return nil
 	}
 

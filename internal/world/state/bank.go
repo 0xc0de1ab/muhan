@@ -31,8 +31,8 @@ func (w *World) Bank(id model.BankID) (model.BankAccount, bool) {
 	if w == nil {
 		return model.BankAccount{}, false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	account, ok := w.banks[id]
 	if !ok {
@@ -56,7 +56,7 @@ func (w *World) EnsureFamilyBankRoot(familyID int, special int) (model.BankAccou
 		return model.BankAccount{}, model.ObjectInstance{}, fmt.Errorf("ensure family bank root: family id is required")
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
 	ownerName := w.stateFamilyBankOwnerNameLocked(familyID, special)
 	bankID := model.BankID("bank:family:" + ownerName)
 	existing, hasExisting := w.banks[bankID]
@@ -66,7 +66,7 @@ func (w *World) EnsureFamilyBankRoot(familyID int, special int) (model.BankAccou
 				continue
 			}
 			if root, found := w.objects[objectID]; found {
-				w.unlockDomains(true, true, true, true, true, true, true)
+				w.mu.Unlock()
 				return cloneBankAccount(existing), cloneObject(root), nil
 			}
 		}
@@ -122,7 +122,7 @@ func (w *World) EnsureFamilyBankRoot(familyID int, special int) (model.BankAccou
 	}
 	w.objects[rootID] = root
 	w.banks[bankID] = account
-	w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Unlock()
 
 	w.MarkBankDirty(bankID)
 	return cloneBankAccount(account), cloneObject(root), nil

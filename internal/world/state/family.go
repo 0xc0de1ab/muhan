@@ -36,8 +36,8 @@ func (w *World) Family(familyID int) (model.Family, bool) {
 	if w == nil {
 		return model.Family{}, false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	family, ok := w.families[familyID]
 	if !ok {
@@ -64,8 +64,8 @@ func (w *World) FamilyIDByDisplayName(name string) (int, bool) {
 	if name == "" {
 		return 0, false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	ids := make([]int, 0, len(w.families))
 	for id := range w.families {
@@ -94,8 +94,8 @@ func (w *World) HasMarriageInvite(playerID model.PlayerID, specialID model.Speci
 	if w == nil || specialID.IsZero() {
 		return false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	player, ok := w.players[playerID]
 	if !ok {
@@ -109,8 +109,8 @@ func (w *World) MarriageInvites(specialID model.SpecialID) []string {
 	if w == nil || specialID.IsZero() {
 		return nil
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	return slices.Clone(w.marriageInvites[specialID])
 }
@@ -129,8 +129,8 @@ func (w *World) AddMarriageInvite(specialID model.SpecialID, name string) (bool,
 		return false, fmt.Errorf("add marriage invite %d: name is required", specialID)
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	if w.marriageInvites == nil {
 		w.marriageInvites = map[model.SpecialID][]string{}
@@ -149,8 +149,8 @@ func (w *World) FamilyWarSnapshot() FamilyWarSnapshot {
 	if w == nil {
 		return FamilyWarSnapshot{}
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	return w.familyWar
 }
 
@@ -168,8 +168,8 @@ func (w *World) RequestFamilyWar(callerFamily, targetFamily int) (FamilyWarSnaps
 		return FamilyWarSnapshot{}, err
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	if !w.familyWar.Active.IsZero() {
 		return w.familyWar, ErrFamilyWarActive
@@ -191,8 +191,8 @@ func (w *World) AcceptFamilyWar(acceptingFamily, callerFamily int) (FamilyWarSna
 		return FamilyWarSnapshot{}, err
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	if !w.familyWar.Active.IsZero() {
 		return w.familyWar, ErrFamilyWarActive
@@ -220,8 +220,8 @@ func (w *World) CancelFamilyWar(callerFamily int) (FamilyWarSnapshot, error) {
 		return FamilyWarSnapshot{}, ErrFamilyWarInvalidFamily
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	if w.familyWar.Pending.IsZero() {
 		return w.familyWar, ErrFamilyWarNoPending
@@ -239,8 +239,8 @@ func (w *World) ClearFamilyWar() FamilyWarSnapshot {
 	if w == nil {
 		return FamilyWarSnapshot{}
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	w.familyWar = FamilyWarSnapshot{}
 	return w.familyWar
@@ -251,8 +251,8 @@ func (w *World) EndActiveFamilyWar(reason string) FamilyWarSnapshot {
 	if w == nil {
 		return FamilyWarSnapshot{}
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.familyWar.Active.IsZero() {
 		return w.familyWar
 	}
@@ -266,8 +266,8 @@ func (w *World) FamiliesAtWar(firstFamily, secondFamily int) bool {
 	if w == nil || firstFamily <= 0 || secondFamily <= 0 {
 		return false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	active := w.familyWar.Active
 	if active.IsZero() {
@@ -282,8 +282,8 @@ func (w *World) FamilyAtWar(family int) bool {
 	if w == nil || family <= 0 {
 		return false
 	}
-	w.rLockDomains(true, true, true, true, true, true, true)
-	defer w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 
 	active := w.familyWar.Active
 	return family == active.First || family == active.Second
@@ -294,8 +294,8 @@ func (w *World) UpdateFamilyMembers(familyID int, members []model.FamilyMember) 
 	if w == nil {
 		return fmt.Errorf("update family members: world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	family, ok := w.families[familyID]
 	if !ok {
 
@@ -335,8 +335,8 @@ func (w *World) UpdateFamily(family model.Family) error {
 	if w == nil {
 		return fmt.Errorf("update family: world is nil")
 	}
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	w.families[family.ID] = family
 	return nil
 }

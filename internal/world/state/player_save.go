@@ -3,7 +3,7 @@ package state
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -41,11 +41,14 @@ func (w *World) SavePlayer(playerID model.PlayerID) error {
 		return fmt.Errorf("save player: world state is nil")
 	}
 
-	w.rLockDomains(true, true, true, true, true, true, true)
+	w.saveFileMu.Lock()
+	defer w.saveFileMu.Unlock()
+
+	w.mu.RLock()
 	dbRoot := w.dbRoot
 	player, ok := w.players[playerID]
 	if !ok {
-		w.rUnlockDomains(true, true, true, true, true, true, true)
+		w.mu.RUnlock()
 		return fmt.Errorf("save player %s: player not found", playerID)
 	}
 
@@ -84,7 +87,7 @@ func (w *World) SavePlayer(playerID model.PlayerID) error {
 			}
 		}
 	}
-	w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RUnlock()
 
 	if dbRoot == "" {
 		if testHarnessPersistenceDisabled() {
@@ -118,7 +121,7 @@ func (w *World) SavePlayer(playerID model.PlayerID) error {
 
 	path := filepath.Join(dbRoot, "player", "json", name+".json")
 	if err := jsonstore.WriteJSON(path, saveData); err != nil {
-		log.Printf("[PERSIST] ERROR SavePlayer %s: %v", playerID, err)
+		slog.Error(fmt.Sprintf("[PERSIST] ERROR SavePlayer %s: %v", playerID, err))
 		return fmt.Errorf("save player %s: %w", playerID, err)
 	}
 
@@ -211,8 +214,8 @@ func (w *World) MergePlayerSaveIntoWorld(save PlayerSaveData) error {
 		return nil
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	oldPlayer, hadOldPlayer := w.players[save.Player.ID]
 	if resolvedRoomID, _, ok := w.resolveRoomLocked(save.Player.RoomID); ok {
@@ -283,7 +286,7 @@ func (w *World) FlushActivePlayersAndBanks() error {
 		return nil
 	}
 
-	w.rLockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
 	playerIDs := make([]model.PlayerID, 0, len(w.players))
 	playerBankIDs := make([]model.BankID, 0, len(w.players))
 	for pid := range w.players {
@@ -299,7 +302,7 @@ func (w *World) FlushActivePlayersAndBanks() error {
 			familyBankIDs = append(familyBankIDs, bid)
 		}
 	}
-	w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RUnlock()
 
 	var firstErr error
 	for _, pid := range playerIDs {
@@ -321,14 +324,14 @@ func (w *World) FlushActivePlayersAndBanks() error {
 
 	// D: On full active flush (shutdown etc.) also persist current floor objects for all rooms
 	// that have any runtime objects. This is the reliable path for complete world state.
-	w.rLockDomains(true, true, true, true, true, true, true)
+	w.mu.RLock()
 	roomIDsWithFloor := make([]model.RoomID, 0)
 	for rid, room := range w.rooms {
 		if len(room.Objects.ObjectIDs) > 0 {
 			roomIDsWithFloor = append(roomIDsWithFloor, rid)
 		}
 	}
-	w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RUnlock()
 
 	for _, rid := range roomIDsWithFloor {
 		if err := w.SaveRoomObjects(rid); err != nil && firstErr == nil {
@@ -374,6 +377,12 @@ func (w *World) FlushDirtyPlayersAndBanks(since int64) error {
 	successfullySavedBanks := make(map[model.BankID]uint64, len(dirtyBanks))
 
 	for pid, seq := range dirtyPlayers {
+		if _, exists := w.Player(pid); !exists {
+			// Removed since it was marked: nothing left to save, so drop the
+			// entry instead of failing the same save on every flush.
+			successfullySavedPlayers[pid] = seq
+			continue
+		}
 		if err := w.SavePlayer(pid); err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -383,6 +392,13 @@ func (w *World) FlushDirtyPlayersAndBanks(since int64) error {
 		}
 	}
 	for bid, seq := range dirtyBanks {
+		w.mu.RLock()
+		_, exists := w.banks[bid]
+		w.mu.RUnlock()
+		if !exists {
+			successfullySavedBanks[bid] = seq
+			continue
+		}
 		if err := w.SaveBank(bid); err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -435,11 +451,14 @@ func (w *World) SaveRoomObjects(roomID model.RoomID) error {
 		return fmt.Errorf("save room objects: room id required")
 	}
 
-	w.rLockDomains(true, true, true, true, true, true, true)
+	w.saveFileMu.Lock()
+	defer w.saveFileMu.Unlock()
+
+	w.mu.RLock()
 	dbRoot := w.dbRoot
 	room, ok := w.rooms[roomID]
 	if !ok {
-		w.rUnlockDomains(true, true, true, true, true, true, true)
+		w.mu.RUnlock()
 		return fmt.Errorf("save room objects %s: room not found", roomID)
 	}
 	properties := maps.Clone(room.Properties)
@@ -469,7 +488,7 @@ func (w *World) SaveRoomObjects(roomID model.RoomID) error {
 			toProcess = append(toProcess, co.Contents.ObjectIDs...)
 		}
 	}
-	w.rUnlockDomains(true, true, true, true, true, true, true)
+	w.mu.RUnlock()
 
 	if dbRoot == "" {
 		return fmt.Errorf("save room objects %s: dbRoot not set", roomID)
@@ -503,7 +522,7 @@ func (w *World) SaveRoomObjects(roomID model.RoomID) error {
 
 	path := filepath.Join(dbRoot, "room", "json", name+".objects.json")
 	if err := jsonstore.WriteJSON(path, saveData); err != nil {
-		log.Printf("[PERSIST] ERROR SaveRoomObjects %s: %v", roomID, err)
+		slog.Error(fmt.Sprintf("[PERSIST] ERROR SaveRoomObjects %s: %v", roomID, err))
 		return fmt.Errorf("save room objects %s: %w", roomID, err)
 	}
 
@@ -561,8 +580,8 @@ func (w *World) MergeRoomObjectsSaveIntoWorld(save RoomObjectsSave) error {
 		return nil
 	}
 
-	w.lockDomains(true, true, true, true, true, true, true)
-	defer w.unlockDomains(true, true, true, true, true, true, true)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	room, ok := w.rooms[save.RoomID]
 	if !ok {
@@ -734,7 +753,7 @@ func (w *World) SaveBoardPosts(boardDir string) error {
 
 	path := filepath.Join(dbRoot, "board", "json", name+".json")
 	if err := jsonstore.WriteJSON(path, saveData); err != nil {
-		log.Printf("[PERSIST] ERROR SaveBoardPosts %s: %v", boardDir, err)
+		slog.Error(fmt.Sprintf("[PERSIST] ERROR SaveBoardPosts %s: %v", boardDir, err))
 		return fmt.Errorf("save board posts %s: %w", boardDir, err)
 	}
 	return nil
@@ -812,7 +831,7 @@ func (w *World) SaveFamilyNews(familyID int, content string) error {
 	w.dirtyMu.Unlock()
 
 	if err := jsonstore.WriteJSON(path, saveData); err != nil {
-		log.Printf("[PERSIST] ERROR SaveFamilyNews %d: %v", familyID, err)
+		slog.Error(fmt.Sprintf("[PERSIST] ERROR SaveFamilyNews %d: %v", familyID, err))
 		return fmt.Errorf("save family news %d: %w", familyID, err)
 	}
 	w.dirtyMu.Lock()

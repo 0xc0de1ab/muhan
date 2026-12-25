@@ -246,6 +246,11 @@ func NewOneKillHandlerWithDeathFinalizer(world InvincibleAttackWorld, finalizer 
 		if err := world.RecordCreatureDamage(victim.creature.ID, actor.ID, applied); err != nil {
 			return StatusDefault, err
 		}
+		if gain := legacyWeaponProficiencyGain(victim.creature, applied); gain > 0 {
+			if _, err := incrementWeaponProficiency(world, actor, weapon, gain); err != nil {
+				return StatusDefault, err
+			}
+		}
 
 		ctx.WriteString(fmt.Sprintf("당신은 일격필살로 %s에게 %d점의 피해를 입혔습니다.\n", victimName, applied))
 		if dead {

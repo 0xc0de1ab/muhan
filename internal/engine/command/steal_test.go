@@ -197,7 +197,7 @@ func TestStealHandlerRejectsInvalidInputs(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			handler := NewStealHandler(world, fixedStealRoll(1))
 
 			ctx := &Context{ActorID: "player:alice"}
@@ -610,5 +610,27 @@ func assertStealPlayerIDs(t *testing.T, label string, got []model.PlayerID, want
 		if got[i] != want[i] {
 			t.Fatalf("%s players = %+v, want %+v", label, got, want)
 		}
+	}
+}
+
+func TestStealHandlerFailureAddsMonsterEnemyAggro(t *testing.T) {
+	world := state.NewWorld(stealWorld(t, model.ClassThief))
+	defer world.Close()
+	handler := NewStealHandler(world, fixedStealRoll(100))
+
+	ctx := &Context{ActorID: "player:alice"}
+	status, err := handler(ctx, ResolvedCommand{Args: []string{"사과", "상인"}})
+	if err != nil {
+		t.Fatalf("handler() error = %v", err)
+	}
+	if status != StatusDefault || !strings.Contains(ctx.OutputString(), "그가 당신을 공격합니다.") {
+		t.Fatalf("status/output = %d/%q, want monster attack failure", status, ctx.OutputString())
+	}
+	enemies, err := world.CreatureEnemies("creature:merchant")
+	if err != nil {
+		t.Fatalf("CreatureEnemies() error = %v", err)
+	}
+	if len(enemies) != 1 || enemies[0] != "Alice" {
+		t.Fatalf("merchant enemies = %+v, want [Alice]", enemies)
 	}
 }

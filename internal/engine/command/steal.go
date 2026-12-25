@@ -102,6 +102,7 @@ func NewStealHandler(world StealWorld, roll StealRollFunc) Handler {
 		if roll(1, 100) > chance {
 			ctx.WriteString("실패하였습니다.")
 			if !attackCreatureIsPlayer(victim) {
+				advancedCombatPrimeMonsterTarget(world, victim.ID, actor.ID)
 				ctx.WriteString("\n그가 당신을 공격합니다.")
 			}
 			actorName := attackCreatureName(actor)

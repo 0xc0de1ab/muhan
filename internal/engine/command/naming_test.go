@@ -191,7 +191,7 @@ func TestChangeNameHandlerRejectsInvalidCases(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			world := state.NewWorld(changeNameWorld(t, tt.objects))
-	defer world.Close()
+			defer world.Close()
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := NewChangeNameHandler(world)(ctx, ResolvedCommand{Args: tt.args})
 			if err != nil {

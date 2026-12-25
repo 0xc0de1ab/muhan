@@ -203,7 +203,7 @@ func TestBnahanHandlerRejectsInvalidStates(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			if tt.setup != nil {
 				tt.setup(world)
 			}
@@ -352,7 +352,7 @@ func TestTaguHandlerFailureAndMissSetShorterCooldowns(t *testing.T) {
 	t.Run("chance failure", func(t *testing.T) {
 		withAttackRolls(t, 100)
 		world := state.NewWorld(advancedCombatWorld(t))
-	defer world.Close()
+		defer world.Close()
 
 		ctx := &Context{ActorID: "player:alice"}
 		status, err := NewTaguHandler(world)(ctx, ResolvedCommand{Args: []string{"고블린"}})
@@ -383,7 +383,7 @@ func TestTaguHandlerFailureAndMissSetShorterCooldowns(t *testing.T) {
 		alice.Stats["thaco"] = 20
 		loaded.Creatures[alice.ID] = alice
 		world := state.NewWorld(loaded)
-	defer world.Close()
+		defer world.Close()
 
 		ctx := &Context{ActorID: "player:alice"}
 		status, err := NewTaguHandler(world)(ctx, ResolvedCommand{Args: []string{"고블린"}})
@@ -560,7 +560,7 @@ func TestTaguHandlerRejectsInvalidStates(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			if tt.setup != nil {
 				tt.setup(world)
 			}
@@ -582,7 +582,7 @@ func TestAdvancedCombatHandlersCanBeRegisteredByDispatcherAliases(t *testing.T) 
 			t.Run(line, func(t *testing.T) {
 				withAttackRolls(t, 1, 5, 6)
 				world := state.NewWorld(advancedCombatWorld(t))
-	defer world.Close()
+				defer world.Close()
 				dispatcher := advancedCombatDispatcher(t, world)
 
 				ctx := &Context{ActorID: "player:alice"}
@@ -602,7 +602,7 @@ func TestAdvancedCombatHandlersCanBeRegisteredByDispatcherAliases(t *testing.T) 
 			t.Run(line, func(t *testing.T) {
 				withAttackRolls(t, 1, 20, 1)
 				world := state.NewWorld(advancedCombatWorld(t))
-	defer world.Close()
+				defer world.Close()
 				dispatcher := advancedCombatDispatcher(t, world)
 
 				ctx := &Context{ActorID: "player:alice"}

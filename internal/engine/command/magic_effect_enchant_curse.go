@@ -66,7 +66,7 @@ func magicEffectEnchant(ctx *Context, world StatusWorld, actor model.Creature, s
 	}
 
 	var adj int
-	level := creatureStat(actor, "level")
+	level := attackCreatureLevel(actor)
 	if how == howCast && (class == model.ClassMage || class >= model.ClassInvincible) {
 		adj = (((level+3)/4)-5)/5 + 1
 		if adj > 3 {

@@ -418,7 +418,7 @@ func TestSneakHandlerUsesLegacyExitBlockMessages(t *testing.T) {
 			}
 
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := NewSneakHandler(world, fixedRoll(1))(ctx, ResolvedCommand{
 				Spec: commandspec.CommandSpec{Handler: "sneak"},
@@ -498,7 +498,7 @@ func TestSneakHandlerUsesLegacySpecialExitBlockMessages(t *testing.T) {
 			}
 
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := NewSneakHandler(world, fixedRoll(1))(ctx, ResolvedCommand{
 				Spec: commandspec.CommandSpec{Handler: "sneak"},
@@ -552,7 +552,7 @@ func TestSneakHandlerUsesLegacyTimeRestrictedExitMessages(t *testing.T) {
 			loaded.Creatures[alice.ID] = alice
 
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			world.SetLegacyTime(tt.legacyTime)
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := NewSneakHandler(world, fixedRoll(1))(ctx, ResolvedCommand{

@@ -166,7 +166,7 @@ func TestCircleHandlerRejectsInvalidInputs(t *testing.T) {
 			alice.Metadata.Tags = tt.tags
 			loaded.Creatures[alice.ID] = alice
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			room, _ := world.Room("room:arena")
 			if tt.mutate != nil {
 				tt.mutate(room, world)

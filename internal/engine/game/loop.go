@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -24,6 +24,9 @@ var (
 	ErrSessionExists   = errors.New("game: session already registered")
 )
 
+// periodicFlushInterval is how often (in seconds) TickAt persists dirty state.
+const periodicFlushInterval = 300
+
 type PromptFunc func(session.ID, *enginecmd.Context, enginecmd.Status) string
 
 type ErrorFormatter func(error) string
@@ -36,7 +39,29 @@ type UnauthenticatedLineResult struct {
 	ActorID string
 	Command session.Command
 	Pending enginecmd.PendingLineHandler
+	// Deferred, when set, is slow work (password hashing) that must not stall
+	// the game loop. Run executes it on its own goroutine while that session's
+	// later lines wait, so it must not touch game state. The completion it
+	// returns runs back on the loop goroutine and yields the final result. The
+	// other fields are ignored while Deferred is set.
+	Deferred func() UnauthenticatedCompletion
 }
+
+// UnauthenticatedCompletion finishes deferred work on the loop goroutine. Unless
+// the loop is shutting down it is always called, even if the session has closed
+// in the meantime, so the handler can release its own bookkeeping.
+type UnauthenticatedCompletion func() (UnauthenticatedLineResult, error)
+
+// deferredCompletion is finished deferred work on its way back to Run.
+type deferredCompletion struct {
+	id session.ID
+	// finish applies the outcome on the loop goroutine. It reports whether the
+	// session is closed or closing, in which case its queued lines are dropped.
+	finish func() (closed bool, err error)
+}
+
+// maxDeferredLines bounds the lines a session can queue behind its deferred work.
+const maxDeferredLines = 64
 
 type RoomBroadcastWorld interface {
 	Player(model.PlayerID) (model.Player, bool)
@@ -45,14 +70,22 @@ type RoomBroadcastWorld interface {
 type Option func(*Loop)
 
 type Loop struct {
-	dispatcher enginecmd.Dispatcher
-	prompt     PromptFunc
-	promptFor  PromptPolicy
-	formatErr  ErrorFormatter
-	unauth     UnauthenticatedLineHandler
-	values     map[string]any
-	roomWorld  RoomBroadcastWorld
-	world      *state.World
+	dispatcher  enginecmd.Dispatcher
+	prompt      PromptFunc
+	promptFor   PromptPolicy
+	formatErr   ErrorFormatter
+	unauth      UnauthenticatedLineHandler
+	values      map[string]any
+	roomWorld   RoomBroadcastWorld
+	world       *state.World
+	groupMemory *GroupMemory
+
+	// lastFlush is the tick time of the last periodic dirty flush. Only the
+	// goroutine driving TickAt touches it.
+	lastFlush int64
+
+	// deferredDone carries finished deferred work back to the Run goroutine.
+	deferredDone chan deferredCompletion
 
 	mu            sync.RWMutex
 	sessions      map[session.ID]binding
@@ -60,6 +93,9 @@ type Loop struct {
 	lastInputTime map[session.ID]int64
 	lastCommand   map[session.ID]string
 	activeEffects map[model.CreatureID]map[string]int64
+	// deferredLines has a key for each session whose deferred work is still
+	// running; the value holds the lines that session sent in the meantime.
+	deferredLines map[session.ID][]string
 	onClose       func(session.ID)
 }
 
@@ -76,6 +112,8 @@ func NewLoop(dispatcher enginecmd.Dispatcher, opts ...Option) *Loop {
 		lastInputTime: map[session.ID]int64{},
 		lastCommand:   map[session.ID]string{},
 		activeEffects: map[model.CreatureID]map[string]int64{},
+		deferredLines: map[session.ID][]string{},
+		deferredDone:  make(chan deferredCompletion),
 		formatErr: func(err error) string {
 			if err == nil {
 				return ""
@@ -141,6 +179,12 @@ func WithCommandContextValues(values map[string]any) Option {
 func WithRoomBroadcastWorld(world RoomBroadcastWorld) Option {
 	return func(l *Loop) {
 		l.roomWorld = world
+	}
+}
+
+func WithGroupMemory(groupMemory *GroupMemory) Option {
+	return func(l *Loop) {
+		l.groupMemory = groupMemory
 	}
 }
 
@@ -253,10 +297,21 @@ func (l *Loop) UnregisterSession(id session.ID) {
 	delete(l.pending, id)
 	delete(l.lastInputTime, id)
 	delete(l.lastCommand, id)
+	delete(l.deferredLines, id)
+	stillActive := false
+	if b.actorID != "" {
+		for _, other := range l.sessions {
+			if other.actorID == b.actorID {
+				stillActive = true
+				break
+			}
+		}
+	}
 	onClose := l.onClose
+	groupMemory := l.groupMemory
 	l.mu.Unlock()
 
-	if b.actorID != "" {
+	if b.actorID != "" && !stillActive {
 		playerID := model.PlayerID(b.actorID)
 		creatureID := model.CreatureID(playerID)
 		if l.world != nil {
@@ -268,6 +323,9 @@ func (l *Loop) UnregisterSession(id session.ID) {
 		delete(l.activeEffects, creatureID)
 		delete(l.activeEffects, model.CreatureID(playerID))
 		l.mu.Unlock()
+		if groupMemory != nil {
+			groupMemory.RemoveActor(b.actorID)
+		}
 	}
 
 	if onClose != nil {
@@ -289,12 +347,16 @@ func (l *Loop) Run(ctx context.Context, events <-chan session.Event) error {
 			return ctx.Err()
 		case <-ticker.C:
 			l.Tick()
+		case done := <-l.deferredDone:
+			if err := l.finishDeferred(ctx, done); err != nil {
+				slog.Error(fmt.Sprintf("[LOOP] ERROR finishDeferred session=%s: %v", done.id, err))
+			}
 		case event, ok := <-events:
 			if !ok {
 				return nil
 			}
-			if err := l.HandleEvent(ctx, event); err != nil {
-				log.Printf("[LOOP] ERROR HandleEvent session=%s kind=%s: %v", event.SessionID, event.Kind, err)
+			if err := l.handleEvent(ctx, event, true); err != nil {
+				slog.Error(fmt.Sprintf("[LOOP] ERROR HandleEvent session=%s kind=%s: %v", event.SessionID, event.Kind, err))
 			}
 		}
 	}
@@ -313,36 +375,23 @@ func (l *Loop) TickAt(t int64) {
 	// object decay timing, poison/DoT, regen details).
 	if l.world != nil {
 		if err := l.world.TickWorld(t); err != nil {
-			log.Printf("[LOOP] ERROR TickWorld t=%d: %v", t, err)
+			slog.Error(fmt.Sprintf("[LOOP] ERROR TickWorld t=%d: %v", t, err))
 		}
 	}
 
-	// B: Smarter periodic persistence (dirty + activity based)
-	// Only flush players/banks that were actually modified since last check.
-	// Combined with activity check for efficiency.
-	if l.world != nil && t%300 == 0 {
-		hasRecentActivity := false
-		l.mu.RLock()
-		for _, last := range l.lastInputTime {
-			if t-last < 600 {
-				hasRecentActivity = true
-				break
-			}
+	// B: Periodic persistence of everything marked dirty.
+	// Triggered by time elapsed since the previous flush, not by the exact second
+	// t%300==0, so a late or skipped tick cannot skip a whole window. Every dirty
+	// entry is flushed and stays dirty until its save succeeds, so a failed save
+	// is retried on each flush instead of ageing out of a lookback window. The
+	// file writes (two fsyncs each) run on the world's background saver, not
+	// here; if the request cannot be queued it is retried on the next tick.
+	if l.world != nil {
+		if l.lastFlush == 0 {
+			l.lastFlush = t
 		}
-		l.mu.RUnlock()
-		if hasRecentActivity {
-			// Use dirty-based flush when possible (B big expansion)
-			if err := l.world.FlushDirtyPlayersAndBanks(t - 600); err != nil {
-				log.Printf("[PERSIST] WARN periodic FlushDirtyPlayersAndBanks (since %d): %v", t-600, err)
-			}
-			// D: Also flush any rooms whose floor objects changed (drops, pickups, deaths)
-			if err := l.world.FlushDirtyRoomObjects(t - 600); err != nil {
-				log.Printf("[PERSIST] WARN periodic FlushDirtyRoomObjects (since %d): %v", t-600, err)
-			}
-			// C: Board posts + family news dirty flush (Package C)
-			if err := l.world.FlushDirtyBoardsAndFamilyNews(t - 600); err != nil {
-				log.Printf("[PERSIST] WARN periodic FlushDirtyBoardsAndFamilyNews (since %d): %v", t-600, err)
-			}
+		if t-l.lastFlush >= periodicFlushInterval && l.world.QueueFlushDirty() {
+			l.lastFlush = t
 		}
 	}
 
@@ -351,7 +400,15 @@ func (l *Loop) TickAt(t int64) {
 	// matching C update_users + update_ply.
 }
 
+// HandleEvent processes one event to completion on the calling goroutine,
+// running any deferred unauthenticated work inline.
 func (l *Loop) HandleEvent(ctx context.Context, event session.Event) error {
+	return l.handleEvent(ctx, event, false)
+}
+
+// handleEvent processes one event. With async set (Run), deferred
+// unauthenticated work runs on its own goroutine and completes via deferredDone.
+func (l *Loop) handleEvent(ctx context.Context, event session.Event, async bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -361,7 +418,7 @@ func (l *Loop) HandleEvent(ctx context.Context, event session.Event) error {
 
 	switch event.Kind {
 	case session.EventLine:
-		return l.handleLine(ctx, event)
+		return l.handleLine(ctx, event, async)
 	case session.EventClosed:
 		l.UnregisterSession(event.SessionID)
 		return nil
@@ -373,9 +430,18 @@ func (l *Loop) HandleEvent(ctx context.Context, event session.Event) error {
 	}
 }
 
-func (l *Loop) handleLine(ctx context.Context, event session.Event) error {
+func (l *Loop) handleLine(ctx context.Context, event session.Event, async bool) error {
 	l.mu.Lock()
 	l.lastInputTime[event.SessionID] = time.Now().Unix()
+	if queued, busy := l.deferredLines[event.SessionID]; busy {
+		// Deferred work for this session is still running: keep its input in
+		// order behind that work instead of handling it against stale state.
+		if len(queued) < maxDeferredLines {
+			l.deferredLines[event.SessionID] = append(queued, event.Line)
+		}
+		l.mu.Unlock()
+		return nil
+	}
 	l.mu.Unlock()
 
 	b, ok := l.sessionBinding(event.SessionID)
@@ -384,32 +450,21 @@ func (l *Loop) handleLine(ctx context.Context, event session.Event) error {
 	}
 	if b.actorID == "" && l.unauth != nil {
 		result, err := l.unauth(ctx, event.SessionID, event.Line)
-		out := result.Command.Write
-		if err != nil && l.formatErr != nil {
-			out += l.formatErr(err)
-		}
-		cmd := result.Command
-		cmd.Write = out
-		if result.ActorID != "" {
-			if bindErr := l.BindActor(event.SessionID, result.ActorID); bindErr != nil {
-				return bindErr
+		if err == nil && result.Deferred != nil {
+			if async {
+				l.startDeferredUnauthenticated(ctx, event.SessionID, result.Deferred)
+				return nil
 			}
+			result, err = result.Deferred()()
 		}
-		if result.Pending != nil {
-			l.setPendingLineHandler(event.SessionID, result.Pending)
-		}
-		if isNoopCommand(cmd) {
-			return nil
-		}
-		return sendCommand(ctx, b.commands, cmd)
+		return l.applyUnauthenticatedResult(ctx, event.SessionID, b, result, err)
 	}
 
 	if pending, ok := l.pendingLineHandler(event.SessionID); ok {
 		commandCtx := l.newCommandContext(ctx, event.SessionID, b.actorID)
-		wasAlive := l.hasLivingCreature(b.actorID)
-		status, err := pending(commandCtx, event.Line)
-		l.finalizeUnexpectedPlayerDeath(b.actorID, wasAlive, status)
-		return l.sendCommandResult(ctx, event.SessionID, b.commands, commandCtx, status, err)
+		return l.runLine(ctx, event.SessionID, b, commandCtx, async, func() (enginecmd.Status, error) {
+			return pending(commandCtx, event.Line)
+		})
 	}
 
 	commandCtx := l.newCommandContext(ctx, event.SessionID, b.actorID)
@@ -422,10 +477,119 @@ func (l *Loop) handleLine(ctx context.Context, event session.Event) error {
 		return l.sendCommandResult(ctx, event.SessionID, b.commands, commandCtx, enginecmd.StatusPrompt, nil)
 	}
 
+	return l.runLine(ctx, event.SessionID, b, commandCtx, async, func() (enginecmd.Status, error) {
+		return l.dispatcher.DispatchLine(commandCtx, line)
+	})
+}
+
+// runLine runs one authenticated line handler against commandCtx and sends its
+// result. With async set the handler may call enginecmd.DeferWork; that work
+// then runs off the loop goroutine and its completion sends a second result.
+func (l *Loop) runLine(ctx context.Context, id session.ID, b binding, commandCtx *enginecmd.Context, async bool, run func() (enginecmd.Status, error)) error {
+	var deferred func() enginecmd.DeferredCompletion
+	if async {
+		commandCtx.Values[enginecmd.ContextDeferWorkKey] = func(work func() enginecmd.DeferredCompletion) {
+			deferred = work
+		}
+	}
 	wasAlive := l.hasLivingCreature(b.actorID)
-	status, err := l.dispatcher.DispatchLine(commandCtx, line)
+	status, err := run()
 	l.finalizeUnexpectedPlayerDeath(b.actorID, wasAlive, status)
-	return l.sendCommandResult(ctx, event.SessionID, b.commands, commandCtx, status, err)
+	sendErr := l.sendCommandResult(ctx, id, b.commands, commandCtx, status, err)
+	if deferred != nil {
+		l.startDeferredCommand(ctx, id, deferred)
+	}
+	return sendErr
+}
+
+func (l *Loop) applyUnauthenticatedResult(ctx context.Context, id session.ID, b binding, result UnauthenticatedLineResult, err error) error {
+	out := result.Command.Write
+	if err != nil && l.formatErr != nil {
+		out += l.formatErr(err)
+	}
+	cmd := result.Command
+	cmd.Write = out
+	if result.ActorID != "" {
+		if bindErr := l.BindActor(id, result.ActorID); bindErr != nil {
+			return bindErr
+		}
+	}
+	if result.Pending != nil {
+		l.setPendingLineHandler(id, result.Pending)
+	}
+	if isNoopCommand(cmd) {
+		return nil
+	}
+	return sendCommand(ctx, b.commands, cmd)
+}
+
+// startDeferred runs work off the loop goroutine and hands the finish function
+// it returns back to Run. Until then the session's further lines queue in
+// deferredLines.
+func (l *Loop) startDeferred(ctx context.Context, id session.ID, work func() func() (closed bool, err error)) {
+	l.mu.Lock()
+	l.deferredLines[id] = nil
+	l.mu.Unlock()
+	go func() {
+		finish := work()
+		select {
+		case l.deferredDone <- deferredCompletion{id: id, finish: finish}:
+		case <-ctx.Done():
+		}
+	}()
+}
+
+func (l *Loop) startDeferredUnauthenticated(ctx context.Context, id session.ID, work func() UnauthenticatedCompletion) {
+	l.startDeferred(ctx, id, func() func() (bool, error) {
+		complete := work()
+		return func() (bool, error) {
+			// Complete even if the session has closed: see UnauthenticatedCompletion.
+			result, err := complete()
+			b, ok := l.sessionBinding(id)
+			if !ok {
+				return true, nil
+			}
+			return result.Command.Close, l.applyUnauthenticatedResult(ctx, id, b, result, err)
+		}
+	})
+}
+
+func (l *Loop) startDeferredCommand(ctx context.Context, id session.ID, work func() enginecmd.DeferredCompletion) {
+	l.startDeferred(ctx, id, func() func() (bool, error) {
+		complete := work()
+		return func() (bool, error) {
+			b, ok := l.sessionBinding(id)
+			if !ok {
+				return true, nil // session closed while the work was running
+			}
+			commandCtx := l.newCommandContext(ctx, id, b.actorID)
+			status, err := complete(commandCtx)
+			return status == enginecmd.StatusDisconnect, l.sendCommandResult(ctx, id, b.commands, commandCtx, status, err)
+		}
+	})
+}
+
+// finishDeferred applies finished deferred work on the loop goroutine, then
+// replays the lines the session sent while it was running.
+func (l *Loop) finishDeferred(ctx context.Context, done deferredCompletion) error {
+	closed, err := done.finish()
+
+	l.mu.Lock()
+	queued := l.deferredLines[done.id]
+	delete(l.deferredLines, done.id)
+	l.mu.Unlock()
+
+	if err != nil || closed {
+		return err
+	}
+	for _, line := range queued {
+		// A replayed line may start deferred work again; handleLine then
+		// re-queues the lines after it, preserving their order.
+		if err := l.handleLine(ctx, session.Event{SessionID: done.id, Kind: session.EventLine, Line: line}, true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (l *Loop) hasLivingCreature(actorID string) bool {
@@ -627,7 +791,7 @@ func sendCommand(ctx context.Context, commands chan<- session.Command, cmd sessi
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timer.C:
-			log.Printf("[LOOP] WARN dropping command to stalled session channel (close=%v)", cmd.Close)
+			slog.Warn(fmt.Sprintf("[LOOP] WARN dropping command to stalled session channel (close=%v)", cmd.Close))
 			return nil
 		}
 	}

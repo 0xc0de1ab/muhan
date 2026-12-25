@@ -127,7 +127,11 @@ func completeInvinceTraining(ctx *Context, world InvinceTrainWorld, playerID mod
 		return err
 	}
 	if creatureClass(creature) == model.ClassCaretaker && experience < 100000000 {
-		if err := world.SetCreatureStat(creature.ID, "class", model.ClassInvincible); err != nil {
+		if setter, ok := world.(trainClassSetterWorld); ok {
+			if _, err := setter.SetCreatureClass(creature.ID, model.ClassInvincible); err != nil {
+				return err
+			}
+		} else if err := world.SetCreatureStat(creature.ID, "class", model.ClassInvincible); err != nil {
 			return err
 		}
 	}
@@ -153,6 +157,7 @@ func completeInvinceTraining(ctx *Context, world InvinceTrainWorld, playerID mod
 		}
 	}
 
+	queueTrainPlayerSave(world, playerID, "invince_train")
 	ctx.WriteString("\n무적수련이 완료되었습니다.")
 	_ = world.BroadcastAll(fmt.Sprintf("\n### %s님이 %s 무적수련을 완료했습니다.", attackCreatureName(creature), invinceTrainingDisplayName(training)))
 	return nil

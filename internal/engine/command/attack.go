@@ -293,6 +293,7 @@ func findAttackCreatureTarget(
 	}
 
 	detectInvisible := viewerDetectsInvisible(world, viewer)
+	seesDMInvisible := viewerSeesDMInvisible(world, viewer)
 	var seen int64
 	for _, id := range room.CreatureIDs {
 		if id.IsZero() || id == viewer.CreatureID {
@@ -302,7 +303,7 @@ func findAttackCreatureTarget(
 		if !ok || creature.RoomID != room.ID || attackCreatureIsPlayer(creature) {
 			continue
 		}
-		if !creatureVisibleInRoomLook(creature, viewer, detectInvisible) || !lookCreatureMatches(creature, prefix) {
+		if !creatureTargetableByName(creature, viewer, detectInvisible, seesDMInvisible) || !lookCreatureMatches(creature, prefix) {
 			continue
 		}
 		seen++
@@ -311,6 +312,40 @@ func findAttackCreatureTarget(
 		}
 	}
 	return model.Creature{}, false
+}
+
+// creatureTargetableByName matches legacy C find_crt() (src/creature.c:25-49):
+// direct name targeting checks DM-invisibility and MINVIS/PINVIS (unless the
+// viewer has detect-invisible), but does NOT exclude MHIDDN/PHIDDN hidden
+// targets so creatures revealed by "찾아" can be targeted by name.
+func creatureTargetableByName(creature model.Creature, viewer LookViewer, detectInvisible bool, seesDMInvisible bool) bool {
+	if creature.ID == viewer.CreatureID {
+		return false
+	}
+	if creatureHasAnyFlag(creature, "dmInvisible", "pdminv", "PDMINV") && !seesDMInvisible {
+		return false
+	}
+	if creatureHasAnyFlag(creature, "invisible", "pinvis", "PINVIS", "minvis", "MINVIS") && !detectInvisible {
+		return false
+	}
+	return true
+}
+
+func playerTargetableByName(world LookWorld, player model.Player, viewer LookViewer, detectInvisible bool, seesDMInvisible bool) bool {
+	if hasAnyNormalizedFlag(player.Metadata.Tags, "dmInvisible", "pdminv") && !seesDMInvisible {
+		return false
+	}
+	if hasAnyNormalizedFlag(player.Metadata.Tags, "invisible", "pinvis") && !detectInvisible {
+		return false
+	}
+	if player.CreatureID.IsZero() {
+		return true
+	}
+	creature, ok := world.Creature(player.CreatureID)
+	if !ok {
+		return true
+	}
+	return creatureTargetableByName(creature, viewer, detectInvisible, seesDMInvisible)
 }
 
 func findAttackPlayerTarget(
@@ -329,13 +364,14 @@ func findAttackPlayerTarget(
 	}
 
 	detectInvisible := viewerDetectsInvisible(world, viewer)
+	seesDMInvisible := viewerSeesDMInvisible(world, viewer)
 	var seen int64
 	for _, id := range room.PlayerIDs {
 		if id.IsZero() || id == viewer.PlayerID || !viewerAllowsPlayer(viewer, id) {
 			continue
 		}
 		player, ok := world.Player(id)
-		if !ok || player.RoomID != room.ID || !playerVisibleInRoomLook(world, player, viewer, detectInvisible) {
+		if !ok || player.RoomID != room.ID || !playerTargetableByName(world, player, viewer, detectInvisible, seesDMInvisible) {
 			continue
 		}
 		if !lookPlayerMatches(world, player, prefix) {
@@ -773,17 +809,33 @@ func attackApplyWeaponFate(world AttackWorld, attacker model.Creature, outcome a
 		if destroyer, ok := world.(interface {
 			DestroyObject(model.ObjectInstanceID) error
 		}); ok {
-			return destroyer.DestroyObject(weaponID)
+			if err := destroyer.DestroyObject(weaponID); err != nil {
+				return err
+			}
+			return recalculateActorTHACOAfterWieldRemoval(world, attacker.ID, "", false)
 		}
 		return nil
 	}
 	if err := world.MoveObject(weaponID, model.ObjectLocation{CreatureID: attacker.ID, Slot: "inventory"}); err != nil {
 		return err
 	}
+	return recalculateActorTHACOAfterWieldRemoval(world, attacker.ID, weaponID, true)
+}
+
+func recalculateActorTHACOAfterWieldRemoval(world any, actorID model.CreatureID, weaponID model.ObjectInstanceID, clearEquipTags bool) error {
+	if clearEquipTags && !weaponID.IsZero() {
+		if updater, ok := world.(interface {
+			UpdateObjectTags(model.ObjectInstanceID, []string, []string) (model.ObjectInstance, error)
+		}); ok {
+			if _, err := updater.UpdateObjectTags(weaponID, nil, []string{"worn", "OWEARS", "held", "OWHELD"}); err != nil {
+				return err
+			}
+		}
+	}
 	if recalc, ok := world.(interface {
 		RecalculateCreatureTHACO(model.CreatureID) (model.Creature, error)
 	}); ok {
-		if _, err := recalc.RecalculateCreatureTHACO(attacker.ID); err != nil {
+		if _, err := recalc.RecalculateCreatureTHACO(actorID); err != nil {
 			return err
 		}
 	}
@@ -817,8 +869,8 @@ func attackDamageOutcome(world InventoryWorld, attacker model.Creature, victim m
 	if damage != 0 {
 		return attackFinalizeDamage(world, attacker, victim, damage, nil)
 	}
-	if attacker.Level > 0 {
-		return attackFinalizeDamage(world, attacker, victim, attacker.Level, nil)
+	if level := attackCreatureLevel(attacker); level > 0 {
+		return attackFinalizeDamage(world, attacker, victim, level, nil)
 	}
 	return attackFinalizeDamage(world, attacker, victim, 1, nil)
 }
@@ -1038,6 +1090,9 @@ func attackStopForSpentWield(ctx *Context, world AttackWorld, attacker model.Cre
 	}
 	name := objectDisplayName(world, weapon)
 	if err := world.MoveObject(weapon.ID, model.ObjectLocation{CreatureID: attacker.ID, Slot: "inventory"}); err != nil {
+		return false, err
+	}
+	if err := recalculateActorTHACOAfterWieldRemoval(world, attacker.ID, weapon.ID, true); err != nil {
 		return false, err
 	}
 	ctx.WriteString(name + krtext.Particle(name, '1') + " 부서져 버렸습니다.\n")

@@ -396,6 +396,209 @@ func TestLoopRoutesUnauthenticatedLineBeforeDispatcher(t *testing.T) {
 	}
 }
 
+// deferredLoginFixture is a loop whose unauthenticated handler defers work that
+// blocks until release is closed, then logs the session in as "alice".
+type deferredLoginFixture struct {
+	loop      *Loop
+	events    chan<- session.Event
+	started   chan struct{} // closed when the deferred work begins
+	release   chan struct{} // close to let the deferred work finish
+	completed chan struct{} // closed when the completion runs
+}
+
+func newDeferredLoginFixture(t *testing.T) deferredLoginFixture {
+	t.Helper()
+	f := deferredLoginFixture{
+		started:   make(chan struct{}),
+		release:   make(chan struct{}),
+		completed: make(chan struct{}),
+	}
+	dispatcher := testDispatcher(t, func(ctx *enginecmd.Context, resolved enginecmd.ResolvedCommand) (enginecmd.Status, error) {
+		ctx.WriteString(ctx.ActorID + " 봄\n")
+		return enginecmd.StatusDefault, nil
+	})
+	f.loop = NewLoop(dispatcher,
+		WithUnauthenticatedLineHandler(func(context.Context, session.ID, string) (UnauthenticatedLineResult, error) {
+			return UnauthenticatedLineResult{Deferred: func() UnauthenticatedCompletion {
+				close(f.started)
+				<-f.release
+				return func() (UnauthenticatedLineResult, error) {
+					close(f.completed)
+					return UnauthenticatedLineResult{ActorID: "alice", Command: session.Command{Write: "로그인 성공\n"}}, nil
+				}
+			}}, nil
+		}),
+	)
+
+	f.events = runLoopForTest(t, f.loop)
+	return f
+}
+
+// runLoopForTest drives loop.Run until the test ends and returns its event feed.
+func runLoopForTest(t *testing.T, loop *Loop) chan<- session.Event {
+	t.Helper()
+	events := make(chan session.Event, 8)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = loop.Run(ctx, events)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	return events
+}
+
+func waitDeferredStep(t *testing.T, step <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-step:
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+// TestLoopRunDefersUnauthenticatedWorkOffLoop guards why Deferred exists: while
+// one session's slow login work runs, Run keeps serving other sessions, holds
+// that session's later input in order, and applies the result on completion.
+func TestLoopRunDefersUnauthenticatedWorkOffLoop(t *testing.T) {
+	f := newDeferredLoginFixture(t)
+	slow := make(chan session.Command, 4)
+	other := make(chan session.Command, 4)
+	if err := f.loop.RegisterSession("slow", slow, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.loop.RegisterSession("other", other, "bob"); err != nil {
+		t.Fatal(err)
+	}
+
+	f.events <- session.Event{SessionID: "slow", Kind: session.EventLine, Line: "암호"}
+	waitDeferredStep(t, f.started, "deferred work to start")
+	f.events <- session.Event{SessionID: "slow", Kind: session.EventLine, Line: "봐라"}
+	f.events <- session.Event{SessionID: "other", Kind: session.EventLine, Line: "봐라"}
+
+	if got := recvCommand(t, other).Write; got != "bob 봄\n" {
+		t.Fatalf("other session output while login work runs = %q, want %q", got, "bob 봄\n")
+	}
+	select {
+	case cmd := <-slow:
+		t.Fatalf("slow session got %+v before its deferred work finished", cmd)
+	default:
+	}
+
+	close(f.release)
+	if got := recvCommand(t, slow).Write; got != "로그인 성공\n" {
+		t.Fatalf("slow session first output = %q, want login success", got)
+	}
+	if got := recvCommand(t, slow).Write; got != "alice 봄\n" {
+		t.Fatalf("slow session queued line output = %q, want authenticated dispatch", got)
+	}
+}
+
+// TestLoopRunCompletesDeferredWorkForClosedSession guards the completion
+// contract: it still runs when the session closed mid-work (the handler's own
+// bookkeeping depends on it), but its result must not revive the session.
+func TestLoopRunCompletesDeferredWorkForClosedSession(t *testing.T) {
+	f := newDeferredLoginFixture(t)
+	gone := make(chan session.Command, 4)
+	other := make(chan session.Command, 4)
+	if err := f.loop.RegisterSession("gone", gone, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.loop.RegisterSession("other", other, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	// Events are handled in order, so a reply on "other" proves every earlier
+	// event has been fully processed.
+	syncLoop := func() {
+		t.Helper()
+		f.events <- session.Event{SessionID: "other", Kind: session.EventLine, Line: "봐라"}
+		recvCommand(t, other)
+	}
+
+	f.events <- session.Event{SessionID: "gone", Kind: session.EventLine, Line: "암호"}
+	waitDeferredStep(t, f.started, "deferred work to start")
+	f.events <- session.Event{SessionID: "gone", Kind: session.EventClosed}
+	syncLoop()
+
+	close(f.release)
+	waitDeferredStep(t, f.completed, "completion to run for the closed session")
+	syncLoop()
+
+	select {
+	case cmd := <-gone:
+		t.Fatalf("closed session got %+v from its late completion", cmd)
+	default:
+	}
+	for _, active := range f.loop.ActiveSessions() {
+		if active.ID == "gone" {
+			t.Fatalf("closed session is active again: %+v", active)
+		}
+	}
+}
+
+// TestLoopRunDefersCommandWorkOffLoop covers enginecmd.DeferWork under Run: a
+// handler's slow work must not stall other sessions, its completion's output
+// arrives afterwards, and the session's next line runs only after that.
+func TestLoopRunDefersCommandWorkOffLoop(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	aliceCalls := 0
+	dispatcher := testDispatcher(t, func(ctx *enginecmd.Context, resolved enginecmd.ResolvedCommand) (enginecmd.Status, error) {
+		if ctx.ActorID != "alice" {
+			ctx.WriteString(ctx.ActorID + " 봄\n")
+			return enginecmd.StatusDefault, nil
+		}
+		aliceCalls++
+		if aliceCalls > 1 {
+			ctx.WriteString("alice 다시 봄\n")
+			return enginecmd.StatusDefault, nil
+		}
+		return enginecmd.DeferWork(ctx, func() enginecmd.DeferredCompletion {
+			close(started)
+			<-release
+			return func(ctx *enginecmd.Context) (enginecmd.Status, error) {
+				ctx.WriteString("늦은 결과\n")
+				return enginecmd.StatusDefault, nil
+			}
+		})
+	})
+	loop := NewLoop(dispatcher)
+	slow := make(chan session.Command, 4)
+	other := make(chan session.Command, 4)
+	if err := loop.RegisterSession("slow", slow, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := loop.RegisterSession("other", other, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	events := runLoopForTest(t, loop)
+
+	events <- session.Event{SessionID: "slow", Kind: session.EventLine, Line: "봐라"}
+	waitDeferredStep(t, started, "deferred command work to start")
+	events <- session.Event{SessionID: "slow", Kind: session.EventLine, Line: "봐라"}
+	events <- session.Event{SessionID: "other", Kind: session.EventLine, Line: "봐라"}
+
+	if got := recvCommand(t, other).Write; got != "bob 봄\n" {
+		t.Fatalf("other session output while command work runs = %q, want %q", got, "bob 봄\n")
+	}
+	select {
+	case cmd := <-slow:
+		t.Fatalf("slow session got %+v before its deferred work finished", cmd)
+	default:
+	}
+
+	close(release)
+	if got := recvCommand(t, slow).Write; got != "늦은 결과\n" {
+		t.Fatalf("slow session first output = %q, want the deferred completion's", got)
+	}
+	if got := recvCommand(t, slow).Write; got != "alice 다시 봄\n" {
+		t.Fatalf("slow session queued line output = %q, want the second dispatch", got)
+	}
+}
+
 func TestLoopDisconnectStatusClosesSession(t *testing.T) {
 	dispatcher := testDispatcher(t, func(ctx *enginecmd.Context, resolved enginecmd.ResolvedCommand) (enginecmd.Status, error) {
 		ctx.WriteString("잘 가\n")

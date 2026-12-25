@@ -98,7 +98,7 @@ func TestHasteHandlerRejectsInvalidStates(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			if tt.setup != nil {
 				tt.setup(world)
 			}

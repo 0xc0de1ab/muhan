@@ -143,7 +143,7 @@ func NewPobackHandlerWithDeathFinalizer(world PobackWorld, finalizer AttackDeath
 
 		chance := pobackChance(actor, victim)
 		if attackRoll(1, 22) > chance {
-			if err := pobackApplyFailureStatus(world, victim); err != nil {
+			if err := pobackApplyFailureStatus(world, actor, victim, chance, now); err != nil {
 				return StatusDefault, err
 			}
 			ctx.WriteString("\n당신의 포박술이 실패했습니다.\n")
@@ -169,6 +169,13 @@ func NewPobackHandlerWithDeathFinalizer(world PobackWorld, finalizer AttackDeath
 		}
 		if err := world.RecordCreatureDamage(victim.ID, actor.ID, applied); err != nil {
 			return StatusDefault, err
+		}
+		if gain := legacyWeaponProficiencyGain(victim, applied); gain > 0 {
+			if updatedActor, err := incrementWeaponProficiency(world, actor, weapon, gain); err != nil {
+				return StatusDefault, err
+			} else {
+				actor = updatedActor
+			}
 		}
 		if err := pobackApplySuccessStatus(world, actor, victim, chance, applied, now); err != nil {
 			return StatusDefault, err
@@ -375,7 +382,15 @@ func pobackApplySuccessStatus(world PobackWorld, actor model.Creature, victim mo
 	return err
 }
 
-func pobackApplyFailureStatus(world PobackWorld, victim model.Creature) error {
+func pobackApplyFailureStatus(world PobackWorld, actor model.Creature, victim model.Creature, chance int, nowUnix int64) error {
+	if penalty := 20 - chance; penalty > 0 {
+		if err := world.SetCreatureCooldown(actor.ID, "befuddled", nowUnix, int64(penalty*5)); err != nil {
+			return err
+		}
+		if err := world.SetCreatureCooldown(actor.ID, "charmed", nowUnix, int64(penalty*3)); err != nil {
+			return err
+		}
+	}
 	tags := make([]string, 0, len(pobackCharmStatusTags)+len(pobackBefuddleStatusTags))
 	tags = append(tags, pobackCharmStatusTags...)
 	tags = append(tags, pobackBefuddleStatusTags...)

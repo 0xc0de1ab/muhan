@@ -233,6 +233,55 @@ func TestServerLoginBindsActorAfterLegacyPassword(t *testing.T) {
 	assertServerCommandContains(t, commands, session.Command{Prompt: "> "}, "\n광장\n\n", "출발 광장이다.")
 }
 
+// TestServerLoginThroughRunHashesOffLoop drives the production wiring
+// (handleLineDeferred under Loop.Run): the password check runs as deferred work,
+// and a line typed ahead of it is held, then dispatched as the logged-in player.
+func TestServerLoginThroughRunHashesOffLoop(t *testing.T) {
+	inputs := serverTestRuntimeInputs(t)
+	defer inputs.world.Close()
+	login := newServerLoginManager(inputs.world)
+	loop := game.NewLoop(serverDispatcher(inputs),
+		game.WithUnauthenticatedLineHandler(login.handleLineDeferred),
+	)
+	commands := make(chan session.Command, 4)
+	registerServerTestSession(t, loop, "s-login", commands, "")
+	login.Start("s-login")
+
+	events := make(chan session.Event, 4)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = loop.Run(ctx, events)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	sendLine := func(line string) {
+		events <- session.Event{SessionID: "s-login", Kind: session.EventLine, Line: line}
+	}
+	wantOutput := func(substring string) {
+		t.Helper()
+		select {
+		case got := <-commands:
+			if !strings.Contains(got.Write, substring) {
+				t.Fatalf("command output missing %q:\n%s", substring, got.Write)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for output containing %q", substring)
+		}
+	}
+
+	sendLine("player:alice")
+	wantOutput("암호를 넣어 주십시요: ")
+	sendLine("1234")
+	sendLine("봐") // typed ahead of the password check
+	wantOutput("무한에 접속했습니다.")
+	wantOutput("출발 광장이다.")
+}
+
 func TestServerLoginCreatesNewPlayerLikeLegacyCreatePly(t *testing.T) {
 	inputs := serverTestRuntimeInputs(t)
 	defer inputs.world.Close()
@@ -3034,7 +3083,7 @@ func TestServerLoopMoveVisibilityExitFlags(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			inputs := serverTestRuntimeInputs(t)
-	defer inputs.world.Close()
+			defer inputs.world.Close()
 			loop := newServerTestLoop(inputs)
 			commands := make(chan session.Command, 2)
 			registerServerTestSession(t, loop, "s5", commands, "player:eve")
@@ -3107,7 +3156,7 @@ func TestServerLoopMoveNakedExitInventoryRestrictions(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			inputs := serverTestRuntimeInputs(t)
-	defer inputs.world.Close()
+			defer inputs.world.Close()
 			loop := newServerTestLoop(inputs)
 			commands := make(chan session.Command, 2)
 			registerServerTestSession(t, loop, "s6", commands, tt.actor)
@@ -3171,7 +3220,7 @@ func TestServerLoopMoveFamilyDestinationRestrictions(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			inputs := serverTestRuntimeInputs(t)
-	defer inputs.world.Close()
+			defer inputs.world.Close()
 			loop := newServerTestLoop(inputs)
 			commands := make(chan session.Command, 2)
 			registerServerTestSession(t, loop, "s7", commands, "player:heidi")
@@ -3225,7 +3274,7 @@ func TestServerLoopMoveOnlyMarriedInviteAllowsMarriageMismatch(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			inputs := serverTestRuntimeInputs(t)
-	defer inputs.world.Close()
+			defer inputs.world.Close()
 			loop := newServerTestLoop(inputs)
 			commands := make(chan session.Command, 2)
 			registerServerTestSession(t, loop, "s8", commands, tt.actor)

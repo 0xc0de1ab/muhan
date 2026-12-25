@@ -1,7 +1,8 @@
 package command
 
 import (
-	"log"
+	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/0xc0de1ab/muhan/internal/world/model"
@@ -58,9 +59,9 @@ func dmShutdown(ctx *Context, resolved ResolvedCommand, world DMShutdownWorld) (
 	// B: Flush persistence before initiating shutdown (best effort) - uses single reliable FlushActive path
 	if flusher, ok := world.(interface{ FlushActivePlayersAndBanks() error }); ok {
 		if err := flusher.FlushActivePlayersAndBanks(); err != nil {
-			log.Printf("[PERSIST] ERROR DM *shutdown FlushActivePlayersAndBanks: %v", err)
+			slog.Error(fmt.Sprintf("[PERSIST] ERROR DM *shutdown FlushActivePlayersAndBanks: %v", err))
 		} else {
-			log.Printf("[PERSIST] INFO DM *shutdown pre-flush complete (players+banks+rooms)")
+			slog.Info("[PERSIST] INFO DM *shutdown pre-flush complete (players+banks+rooms)")
 		}
 	}
 

@@ -150,7 +150,7 @@ func TestUpDamageHandlerRejectsInvalidStates(t *testing.T) {
 			alice.Metadata.Tags = tt.tags
 			loaded.Creatures[alice.ID] = alice
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			if tt.setup != nil {
 				tt.setup(world)
 			}
@@ -209,7 +209,7 @@ func TestUpDamageHandlerCanBeRegisteredByDispatcherAliases(t *testing.T) {
 	for _, line := range []string{"잠력격발", "up_dmg"} {
 		t.Run(line, func(t *testing.T) {
 			world := state.NewWorld(upDamageWorld(t, model.ClassBarbarian, 50))
-	defer world.Close()
+			defer world.Close()
 			dispatcher := Dispatcher{
 				Registry: mustRegistry(t, []commandspec.CommandSpec{
 					{Name: "잠력격발", Number: 99, Handler: "up_dmg"},

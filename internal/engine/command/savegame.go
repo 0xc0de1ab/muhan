@@ -3,7 +3,8 @@ package command
 import (
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
+	"strings"
 
 	"github.com/0xc0de1ab/muhan/internal/world/model"
 )
@@ -69,13 +70,14 @@ func NewSaveGameHandler(options ...SaveGameOption) Handler {
 			MarkBankDirty(model.BankID)
 		}); ok {
 			w.MarkPlayerDirty(playerID)
-			bankID := model.BankID("bank:player:" + string(playerID))
-			w.MarkBankDirty(bankID)
 			if err := w.SavePlayer(playerID); err != nil {
-				log.Printf("[PERSIST] ERROR explicit savegame SavePlayer %s: %v", playerID, err)
+				slog.Error(fmt.Sprintf("[PERSIST] ERROR explicit savegame SavePlayer %s: %v", playerID, err))
 			}
-			if err := w.SaveBank(bankID); err != nil {
-				log.Printf("[PERSIST] ERROR explicit savegame SaveBank %s: %v", bankID, err)
+			if bankID, hasBank := saveGameExistingBankID(worldValue, playerID); hasBank {
+				w.MarkBankDirty(bankID)
+				if err := w.SaveBank(bankID); err != nil {
+					slog.Error(fmt.Sprintf("[PERSIST] ERROR explicit savegame SaveBank %s: %v", bankID, err))
+				}
 			}
 		}
 
@@ -113,6 +115,37 @@ func saveGameLegacyMessage(world saveGameMessageWorld, playerID model.PlayerID) 
 		return saveGameSavedMessage
 	}
 	return ""
+}
+
+func saveGameExistingBankID(worldValue any, playerID model.PlayerID) (model.BankID, bool) {
+	bankLookup, ok := worldValue.(interface {
+		Bank(model.BankID) (model.BankAccount, bool)
+	})
+	if !ok || playerID.IsZero() {
+		return "", false
+	}
+	candidates := []model.BankID{
+		model.BankID("bank:player:" + string(playerID)),
+	}
+	if trimmed := strings.TrimPrefix(string(playerID), "player:"); trimmed != "" && trimmed != string(playerID) {
+		candidates = append(candidates, model.BankID("bank:player:"+trimmed))
+	}
+	if pw, ok := worldValue.(saveGameMessageWorld); ok {
+		if player, ok := pw.Player(playerID); ok {
+			if name := strings.TrimSpace(player.DisplayName); name != "" {
+				candidates = append(candidates, model.BankID("bank:player:"+name))
+			}
+		}
+	}
+	for _, candidate := range candidates {
+		if account, exists := bankLookup.Bank(candidate); exists {
+			if !account.ID.IsZero() {
+				return account.ID, true
+			}
+			return candidate, true
+		}
+	}
+	return "", false
 }
 
 func saveGamePlayerIDFromContext(ctx *Context) model.PlayerID {

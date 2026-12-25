@@ -138,7 +138,7 @@ func TestRedEyeHandlerRejectsInvalidUse(t *testing.T) {
 				tt.mutate(loaded)
 			}
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := NewRedEyeHandler(world, fixedPerceptionRoll(1))(ctx, ResolvedCommand{Args: tt.args})
 			if err != nil {
@@ -600,7 +600,7 @@ func TestThiefStatHandlerRejectsClassTrainingBlindAndMissingTarget(t *testing.T)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			world := state.NewWorld(perceptionWorld(t, tt.class, tt.tags))
-	defer world.Close()
+			defer world.Close()
 			ctx := &Context{ActorID: "player:alice"}
 			status, err := NewThiefStatHandler(world, fixedPerceptionRoll(20))(ctx, ResolvedCommand{Args: tt.args})
 			if err != nil {

@@ -1333,3 +1333,24 @@ func TestMoveTrapRemoveSpellExpirationOrderMatchesCRoomC(t *testing.T) {
 		}
 	}
 }
+
+func TestMoveTrapPitTriggersWhenActorOnlyLearnedSLEVIT(t *testing.T) {
+	withMoveTrapRolls(t, 100, 5)
+	loaded := moveTrapWorld(t, "1", "room:pit")
+	loaded.Rooms["room:pit"] = model.Room{ID: "room:pit", DisplayName: "구덩이"}
+	setMoveTrapActorStats(t, loaded, map[string]int{"dexterity": 0, "hpCurrent": 20, "hpMax": 20})
+	alice := loaded.Creatures["creature:alice"]
+	alice.Metadata.Tags = []string{"SLEVIT"} // learned spell only, NOT active PLEVIT buff!
+	loaded.Creatures[alice.ID] = alice
+
+	world := state.NewWorld(loaded)
+	defer world.Close()
+	out := dispatchMoveLineWithMoveWorld(t, world, "동")
+	if !strings.Contains(out, "구덩이에 빠졌습니다!") {
+		t.Fatalf("output = %q, want pit trap to trigger when only SLEVIT is set", out)
+	}
+	player, _ := world.Player("player:alice")
+	if player.RoomID != "room:pit" {
+		t.Fatalf("player room = %q, want room:pit", player.RoomID)
+	}
+}

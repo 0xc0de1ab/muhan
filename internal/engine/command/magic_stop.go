@@ -80,6 +80,7 @@ func NewMagicStopHandlerWithDeathFinalizer(world MagicStopWorld, rng SearchRollF
 			ctx.WriteString(renderPleaseWait(remaining))
 			return StatusDefault, nil
 		}
+		advancedCombatPrimeMonsterTarget(world, victim.ID, actor.ID)
 
 		if err := revealMagicStopActor(ctx, world, room.ID, viewer, actor); err != nil {
 			return StatusDefault, err

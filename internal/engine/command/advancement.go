@@ -106,6 +106,8 @@ func buyStatesHPMP(ctx *Context, world BuyStatesWorld, actor model.Creature, tar
 	if err := buyStatesRefreshDamageDice(world, actor, class); err != nil {
 		return StatusDefault, err
 	}
+	recalculateAdvancementCombatStats(world, actor.ID)
+	queueTrainPlayerSave(world, actor.PlayerID, "buy_states hpmp")
 
 	invokeBroadcast(ctx, fmt.Sprintf("\n### %s님의 능력치가 향상이 되었습니다!", attackCreatureName(actor)))
 	ctx.WriteString("\n축하합니다! 당신의 능력치가 올랐습니다!")
@@ -142,6 +144,8 @@ func buyStatesAttribute(ctx *Context, world BuyStatesWorld, actor model.Creature
 	if err := buyStatesRefreshDamageDice(world, actor, class); err != nil {
 		return StatusDefault, err
 	}
+	recalculateAdvancementCombatStats(world, actor.ID)
+	queueTrainPlayerSave(world, actor.PlayerID, "buy_states hpmp")
 
 	invokeBroadcast(ctx, fmt.Sprintf("\n### %s님의 능력치가 향상이 되었습니다!", attackCreatureName(actor)))
 	ctx.WriteString("\n축하합니다! 당신의 능력치가 올랐습니다!")
@@ -423,5 +427,22 @@ func applyLegacyLevelUp(world interface {
 			}
 		}
 	}
+	recalculateAdvancementCombatStats(world, crt.ID)
 	return nil
+}
+
+func recalculateAdvancementCombatStats(world any, creatureID model.CreatureID) {
+	if world == nil || creatureID.IsZero() {
+		return
+	}
+	if recalc, ok := world.(interface {
+		RecalculateAC(model.CreatureID) error
+	}); ok {
+		_ = recalc.RecalculateAC(creatureID)
+	}
+	if recalc, ok := world.(interface {
+		RecalculateTHACO(model.CreatureID) error
+	}); ok {
+		_ = recalc.RecalculateTHACO(creatureID)
+	}
 }

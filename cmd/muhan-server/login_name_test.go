@@ -272,3 +272,66 @@ func TestServerSafeChildPathRejectsTraversal(t *testing.T) {
 		t.Fatalf("serverSafeChildPath(valid) = (%q, %v), want ok", p, ok)
 	}
 }
+
+func TestLoginExistingPlayerRecalculatesACAndTHACO(t *testing.T) {
+	loaded := worldload.NewWorld()
+	if err := loaded.AddRoom(model.Room{ID: "room:plaza", DisplayName: "광장"}); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := legacycrypt.HashBcrypt("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := loaded.AddPlayer(model.Player{
+		ID:          "player:hero",
+		DisplayName: "영웅",
+		CreatureID:  "creature:hero",
+		RoomID:      "room:plaza",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := loaded.AddCreature(model.Creature{
+		ID:          "creature:hero",
+		Kind:        model.CreatureKindPlayer,
+		DisplayName: "영웅",
+		PlayerID:    "player:hero",
+		RoomID:      "room:plaza",
+		Properties:  map[string]string{"legacyPasswordHash": hash},
+		Stats:       map[string]int{"armor": 999, "thaco": 999},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	world := state.NewWorld(loaded)
+	defer world.Close()
+
+	acCalls := 0
+	thacoCalls := 0
+	world.RecalculateACFunc = func(id model.CreatureID) error {
+		if id == "creature:hero" {
+			acCalls++
+		}
+		return nil
+	}
+	world.RecalculateTHACOFunc = func(id model.CreatureID) error {
+		if id == "creature:hero" {
+			thacoCalls++
+		}
+		return nil
+	}
+
+	mgr := newServerLoginManager(world)
+	mgr.Start("s-recalc", "198.51.100.10")
+	if _, err := mgr.HandleLine(context.Background(), "s-recalc", "player:hero"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := mgr.HandleLine(context.Background(), "s-recalc", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ActorID != "player:hero" {
+		t.Fatalf("ActorID = %q, want player:hero", res.ActorID)
+	}
+	if acCalls != 1 || thacoCalls != 1 {
+		t.Fatalf("login recalc calls = (AC:%d, THACO:%d), want (1, 1)", acCalls, thacoCalls)
+	}
+}

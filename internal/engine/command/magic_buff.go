@@ -51,7 +51,7 @@ func magicEffectBless(ctx *Context, world StatusWorld, actor model.Creature, obj
 			interval = 300
 		}
 		class := creatureClass(actor)
-		level := creatureStat(actor, "level")
+		level := attackCreatureLevel(actor)
 		if class == model.ClassCleric || class == model.ClassPaladin {
 			interval += int64(60 * ((level + 3) / 4))
 		}
@@ -153,7 +153,7 @@ func magicEffectProtection(ctx *Context, world StatusWorld, actor model.Creature
 			interval = 300
 		}
 		class := creatureClass(actor)
-		level := creatureStat(actor, "level")
+		level := attackCreatureLevel(actor)
 		if class == model.ClassCleric || class == model.ClassPaladin {
 			interval += int64(60 * ((level + 3) / 4))
 		}

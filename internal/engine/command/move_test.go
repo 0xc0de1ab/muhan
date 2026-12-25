@@ -197,7 +197,7 @@ func TestMoveHandlerMovesOwnedDMFollowerMonsterLikeLegacy(t *testing.T) {
 				dmFollowLeaderCreatureProperty: "creature:alice",
 			})
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			var broadcasts []roomBroadcastRecord
 			ctx := contextWithRoomBroadcast("player:alice", "session:alice", &broadcasts)
 
@@ -325,7 +325,7 @@ func TestMoveHandlerBlocksCombatBeforeExitValidationLikeLegacy(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			loaded := moveWorldWithEastExit(t, tt.flags, "room:missing")
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			if _, err := world.AddEnemy("creature:guard", "creature:alice"); err != nil {
 				t.Fatalf("AddEnemy() error = %v", err)
 			}
@@ -356,7 +356,7 @@ func TestMoveHandlerBlocksSilencedActorBeforeCombatLikeLegacy(t *testing.T) {
 			alice.Metadata.Tags = append(alice.Metadata.Tags, "PSILNC")
 			loaded.Creatures[alice.ID] = alice
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			if _, err := world.AddEnemy("creature:guard", "creature:alice"); err != nil {
 				t.Fatalf("AddEnemy() error = %v", err)
 			}
@@ -568,7 +568,7 @@ func TestMoveHandlerBlocksLegacyTimeRestrictedExits(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			loaded := moveWorldWithEastExit(t, []string{tt.flag}, "room:east")
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			world.SetLegacyTime(tt.legacyTime)
 
 			out := dispatchMoveLineWithMoveWorld(t, world, "동")
@@ -595,7 +595,7 @@ func TestMoveHandlerAllowsLegacyTimeRestrictedExitsAtValidHour(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			loaded := moveWorldWithEastExit(t, []string{tt.flag}, "room:east")
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			world.SetLegacyTime(tt.legacyTime)
 
 			out := dispatchMoveLineWithMoveWorld(t, world, "동")
@@ -900,7 +900,7 @@ func TestMoveHandlerFailedMovementSneakCanBeBlockedByEnemyMblockLikeLegacy(t *te
 				Metadata:    model.Metadata{Tags: []string{"MBLOCK"}},
 			})
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			if _, err := world.AddEnemy("creature:blocker", model.CreatureID("player:alice")); err != nil {
 				t.Fatalf("AddEnemy() error = %v", err)
 			}
@@ -1100,7 +1100,7 @@ func TestMoveHandlerUsesObjectWeightForNakedExit(t *testing.T) {
 			}
 			if tt.weightless {
 				world := state.NewWorld(loaded)
-	defer world.Close()
+				defer world.Close()
 				object, ok := world.Object(tt.root.ID)
 				if !ok {
 					t.Fatalf("root object %q missing", tt.root.ID)

@@ -3,6 +3,7 @@ package command
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/0xc0de1ab/muhan/internal/world/model"
 	"github.com/0xc0de1ab/muhan/internal/world/state"
@@ -1215,5 +1216,68 @@ func TestMagicEffectAgent2TargetMessagesResolveActiveSession(t *testing.T) {
 				t.Fatalf("target session message = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestSilenceFearCharmSetPlayerEffectExpirations(t *testing.T) {
+	useSpellFailRoll(t, 0)
+	withAttackRolls(t, 1, 1)
+	loaded := readScrollWorld(t, "room:library", "1", "48")
+	alice := loaded.Creatures["creature:alice"]
+	alice.Level = 50
+	alice.Stats = map[string]int{
+		"class":        model.ClassDM,
+		"level":        50,
+		"mpCurrent":    200,
+		"intelligence": 10,
+	}
+	alice.Metadata.Tags = []string{"SSILNC", "SFEARS", "SCHARM", "PCHAOS"}
+	loaded.Creatures[alice.ID] = alice
+
+	mustAddLookPlayer(t, loaded, model.Player{
+		ID:          "player:bob",
+		DisplayName: "Bob",
+		CreatureID:  "creature:bob",
+		RoomID:      "room:library",
+	})
+	mustAddLookCreature(t, loaded, model.Creature{
+		ID:          "creature:bob",
+		Kind:        model.CreatureKindPlayer,
+		DisplayName: "Bob",
+		PlayerID:    "player:bob",
+		RoomID:      "room:library",
+		Level:       20,
+		Stats:       map[string]int{"level": 20, "hpCurrent": 100, "hpMax": 100},
+		Metadata:    model.Metadata{Tags: []string{"PCHAOS", "PRMAGI"}},
+	})
+
+	runtime := state.NewWorld(loaded)
+	defer runtime.Close()
+
+	prevNow := timeNow
+	timeNow = func() time.Time { return time.Unix(1000, 0) }
+	defer func() { timeNow = prevNow }()
+
+	ctx := &Context{ActorID: "player:alice"}
+	// Cast silence on PRMAGI player: 3600 / 2 = 1800 -> expires at 2800.
+	if ok, err := magicEffectSilence(ctx, runtime, alice, model.ObjectInstance{}, ResolvedCommand{Args: []string{"봉합구", "Bob"}}); err != nil || !ok {
+		t.Fatalf("magicEffectSilence = %v/%v, want true/nil", ok, err)
+	}
+	if exp, ok := runtime.GetEffectExpiration("creature:bob", "PSILNC"); !ok || exp != 2800 {
+		t.Fatalf("PSILNC expiration = %d/%v, want 2800/true", exp, ok)
+	}
+	// Cast fear on PRMAGI player: dur = (600 + 1*10 + 0) / 2 = 305 -> expires at 1305.
+	if ok, err := magicEffectFear(ctx, runtime, alice, model.ObjectInstance{}, ResolvedCommand{Args: []string{"공포", "Bob"}}); err != nil || !ok {
+		t.Fatalf("magicEffectFear = %v/%v, want true/nil", ok, err)
+	}
+	if exp, ok := runtime.GetEffectExpiration("creature:bob", "PFEARS"); !ok || exp <= 1000 || exp >= 2200 {
+		t.Fatalf("PFEARS expiration = %d/%v, want custom reduced duration (not default 1200)", exp, ok)
+	}
+	// Cast charm on PRMAGI player: dur = (100 + 1*5 + 0) / 2 = 52 -> expires at 1052.
+	if ok, err := magicEffectCharm(ctx, runtime, alice, model.ObjectInstance{}, ResolvedCommand{Args: []string{"이혼대법", "Bob"}}); err != nil || !ok {
+		t.Fatalf("magicEffectCharm = %v/%v, want true/nil", ok, err)
+	}
+	if exp, ok := runtime.GetEffectExpiration("creature:bob", "PCHARM"); !ok || exp <= 1000 || exp >= 1500 {
+		t.Fatalf("PCHARM expiration = %d/%v, want custom reduced duration (not default 1200)", exp, ok)
 	}
 }

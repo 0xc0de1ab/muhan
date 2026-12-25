@@ -147,7 +147,7 @@ func ApplyMagicTeleport(ctx *Context, world StatusWorld, actor model.Creature, o
 			return false, fmt.Errorf("caster player ID not found")
 		}
 
-		destRoomID, err := findRandomTeleportRoom(mover, actor.Level)
+		destRoomID, err := findRandomTeleportRoom(mover, attackCreatureLevel(actor))
 		if err != nil {
 			return false, err
 		}
@@ -332,7 +332,7 @@ func ApplyMagicSummon(ctx *Context, world StatusWorld, actor model.Creature, obj
 		return false, nil
 	}
 
-	targetLevel := target.creature.Level
+	targetLevel := attackCreatureLevel(target.creature)
 	levelBlocked := false
 	if minLevel, ok := roomMinLevel(room); ok && targetLevel < minLevel {
 		levelBlocked = true

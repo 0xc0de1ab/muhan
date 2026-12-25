@@ -136,7 +136,7 @@ func TestQuitHandlerKeepsHighLevelOrInvinciblePlayerLikeLegacy(t *testing.T) {
 			alice.Stats = map[string]int{"class": tt.class, "level": tt.level}
 			loaded.Creatures[alice.ID] = alice
 			world := state.NewWorld(loaded)
-	defer world.Close()
+			defer world.Close()
 			sink := &recordingQuitLowLevelSink{}
 
 			ctx := &Context{ActorID: "player:alice"}

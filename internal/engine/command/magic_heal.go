@@ -274,16 +274,17 @@ func magicEffectVigor(
 			pietyBonus := legacyStatBonus(creatureStat(actor, "piety"))
 			maxBonus := maxInt(intelBonus, pietyBonus)
 
+			actorLevel := attackCreatureLevel(actor)
 			var clericBonus int
 			if class == model.ClassCleric {
-				clericBonus = (actor.Level + 3) / 4
+				clericBonus = (actorLevel + 3) / 4
 				clericBonus += mrand(1, 1+clericBonus/2)
 			}
 
 			var paladinBonus int
 			if class == model.ClassPaladin {
-				paladinBonus = ((actor.Level + 3) / 4) / 2
-				paladinBonus += mrand(1, 1+((actor.Level+3)/4)/4)
+				paladinBonus = ((actorLevel + 3) / 4) / 2
+				paladinBonus += mrand(1, 1+((actorLevel+3)/4)/4)
 			}
 
 			num := maxBonus + 10
@@ -355,16 +356,17 @@ func magicEffectVigor(
 		pietyBonus := legacyStatBonus(creatureStat(actor, "piety"))
 		maxBonus := maxInt(intelBonus, pietyBonus)
 
+		actorLevel := attackCreatureLevel(actor)
 		var clericBonus int
 		if class == model.ClassCleric {
-			clericBonus = (actor.Level + 3) / 4
+			clericBonus = (actorLevel + 3) / 4
 			clericBonus += mrand(1, 1+clericBonus/2)
 		}
 
 		var paladinBonus int
 		if class == model.ClassPaladin {
-			paladinBonus = ((actor.Level + 3) / 4) / 2
-			paladinBonus += mrand(1, 1+((actor.Level+3)/4)/4)
+			paladinBonus = ((actorLevel + 3) / 4) / 2
+			paladinBonus += mrand(1, 1+((actorLevel+3)/4)/4)
 		}
 
 		num := maxBonus + 10
@@ -479,15 +481,16 @@ func magicEffectMend(
 
 	if isSelf {
 		var heal int
+		actorLevel := attackCreatureLevel(actor)
 		if how == howCast {
 			var levelFactor int
 			if class >= model.ClassInvincible {
-				levelFactor = mrand(1, (actor.Level+24)/25)
+				levelFactor = mrand(1, (actorLevel+24)/25)
 			} else if class == model.ClassCleric {
-				clericBonus := (actor.Level + 3) / 4
+				clericBonus := (actorLevel + 3) / 4
 				levelFactor = clericBonus*2 + mrand(1, 1+clericBonus/2)
 			} else if class == model.ClassPaladin {
-				paladinBonus := (actor.Level + 3) / 4
+				paladinBonus := (actorLevel + 3) / 4
 				levelFactor = paladinBonus + mrand(1, 1+paladinBonus/3)
 			}
 
@@ -505,7 +508,7 @@ func magicEffectMend(
 				ctx.WriteString("이 방의 기운이 당신의 주술력을 강화시킵니다.\n")
 			}
 		} else {
-			heal = rollDice(6, mrand(1, (actor.Level+24)/25), 5)
+			heal = rollDice(6, mrand(1, (actorLevel+24)/25), 5)
 		}
 
 		heal = maxInt(1, heal)
@@ -562,15 +565,16 @@ func magicEffectMend(
 	}
 
 	var heal int
+	actorLevel := attackCreatureLevel(actor)
 	if how == howCast {
 		var levelFactor int
 		if class >= model.ClassInvincible {
-			levelFactor = mrand(1, (actor.Level+19)/20)
+			levelFactor = mrand(1, (actorLevel+19)/20)
 		} else if class == model.ClassCleric {
-			clericBonus := (actor.Level + 3) / 4
+			clericBonus := (actorLevel + 3) / 4
 			levelFactor = clericBonus*2 + mrand(1, 1+clericBonus/2)
 		} else if class == model.ClassPaladin {
-			paladinBonus := (actor.Level + 3) / 4
+			paladinBonus := (actorLevel + 3) / 4
 			levelFactor = paladinBonus + mrand(1, 1+paladinBonus/3)
 		}
 
@@ -588,7 +592,7 @@ func magicEffectMend(
 			ctx.WriteString("이 방의 기운이 당신의 주술력을 강화시킵니다.\n")
 		}
 	} else {
-		heal = rollDice(6, mrand(1, (actor.Level+19)/20), 10)
+		heal = rollDice(6, mrand(1, (actorLevel+19)/20), 10)
 	}
 
 	heal = maxInt(1, heal)

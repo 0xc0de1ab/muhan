@@ -116,7 +116,7 @@ func TestReturnSquareHandlerBlocksLegacyFailureBranches(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			world := state.NewWorld(recallWorld(t, tt.roomID))
-	defer world.Close()
+			defer world.Close()
 			ctx := &Context{ActorID: "player:alice"}
 			if tt.configure != nil {
 				ctx = tt.configure(t, world)
