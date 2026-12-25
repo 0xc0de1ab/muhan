@@ -68,3 +68,7 @@ PACKAGE_*_REPORT.md
 WAVE_6PACKAGES_SUMMARY.md
 PORTING-GAPS.md
 PORTING_ANALYSIS.md
+
+# AI Studio TypeScript server
+node_modules/
+dist/
