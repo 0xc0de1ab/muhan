@@ -48,15 +48,15 @@ func TestServerIsDM(t *testing.T) {
 	}
 }
 
-// serverIsDM must only fire on the exact DM class: adjacent values and the
-// class-via-Properties fallback of serverCreatureInt must behave correctly.
+// serverIsDM must deny all non-DM classes (< ClassSubDM=12) and allow
+// SubDM/DM classes (>= ClassSubDM) via either Stats or Properties fallback.
 func TestServerIsDMClassBoundary(t *testing.T) {
 	inputs := serverTestRuntimeInputs(t)
 	defer inputs.world.Close()
 	world := inputs.world
 
-	// Non-DM classes (below and above the DM class) stay denied.
-	for _, class := range []int{0, 12, 14, 99} {
+	// Non-DM classes (below ClassSubDM=12) stay denied.
+	for _, class := range []int{0, 1, 8, 11} {
 		if err := world.SetCreatureStat("creature:alice", "class", class); err != nil {
 			t.Fatalf("set alice class %d: %v", class, err)
 		}
@@ -64,11 +64,13 @@ func TestServerIsDMClassBoundary(t *testing.T) {
 			t.Fatalf("serverIsDM(alice, class=%d) = true, want false", class)
 		}
 	}
-	if err := world.SetCreatureStat("creature:alice", "class", legacyLoginDMClass); err != nil {
-		t.Fatalf("set alice DM class: %v", err)
-	}
-	if !serverIsDM(world, &enginecmd.Context{ActorID: "player:alice"}) {
-		t.Fatal("serverIsDM(alice, class=13) = false, want true")
+	for _, class := range []int{model.ClassSubDM, legacyLoginDMClass} {
+		if err := world.SetCreatureStat("creature:alice", "class", class); err != nil {
+			t.Fatalf("set alice DM class %d: %v", class, err)
+		}
+		if !serverIsDM(world, &enginecmd.Context{ActorID: "player:alice"}) {
+			t.Fatalf("serverIsDM(alice, class=%d) = false, want true", class)
+		}
 	}
 
 	// A class given via Properties (the serverCreatureInt fallback) also counts.

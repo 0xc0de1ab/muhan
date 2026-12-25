@@ -1,7 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -9,15 +12,20 @@ import (
 	"github.com/0xc0de1ab/muhan/internal/engine/game"
 	"github.com/0xc0de1ab/muhan/internal/persist/legacycrypt"
 	"github.com/0xc0de1ab/muhan/internal/session"
+	"github.com/0xc0de1ab/muhan/internal/world/state"
 )
 
 // #20: DES→bcrypt auto-migration invariant. The fixture creature:alice ships
 // with the legacy DES hash "WOCZU5Ja1Vg" (of "1234"); after a successful login
-// the stored value must be a bcrypt hash of the same password, so there is no
-// silent regression that keeps writing DES hashes for rehashed accounts.
+// the stored value must be a bcrypt hash of the same password both in memory
+// and persisted to disk, so there is no silent regression that keeps writing
+// DES hashes or drops the rehashed password on restart.
 func TestServerLoginMigratesDESHashToBcryptOnSuccess(t *testing.T) {
 	inputs := serverTestRuntimeInputs(t)
 	defer inputs.world.Close()
+
+	dbRoot := t.TempDir()
+	inputs.world.SetDBRoot(dbRoot)
 
 	player, ok := inputs.world.Player("player:alice")
 	if !ok {
@@ -65,5 +73,23 @@ func TestServerLoginMigratesDESHashToBcryptOnSuccess(t *testing.T) {
 	}
 	if !legacycrypt.Verify("1234", after) {
 		t.Fatal("legacycrypt.Verify no longer accepts the migrated hash")
+	}
+
+	// Verify the rehashed bcrypt password was actually persisted to disk.
+	savePath := filepath.Join(dbRoot, "player", "json", "alice.json")
+	raw, err := os.ReadFile(savePath)
+	if err != nil {
+		t.Fatalf("expected persisted player save at %s: %v", savePath, err)
+	}
+	var saved state.PlayerSaveData
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatalf("unmarshal saved player JSON: %v", err)
+	}
+	if saved.Creature == nil {
+		t.Fatal("saved player JSON missing creature snapshot")
+	}
+	persistedHash := saved.Creature.Properties["legacyPasswordHash"]
+	if persistedHash != after || !legacycrypt.IsBcryptHash(persistedHash) {
+		t.Fatalf("persisted legacyPasswordHash = %q, want migrated bcrypt hash %q", persistedHash, after)
 	}
 }

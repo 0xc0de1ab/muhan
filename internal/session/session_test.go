@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -166,45 +167,110 @@ func TestSessionRateLimiterThrottles(t *testing.T) {
 	// Use a tight limiter: burst=2, sustain=5, window=1s.
 	rl := newRateLimiter(2, 5, time.Second)
 	client, _, events, commands, done := startTestSessionWithOpts(t, WithRateLimiter(rl))
+	output := drainClientOutput(client)
 
-	// Drain throttle messages from the client side so writes don't block.
-	go func() {
-		buf := make([]byte, 256)
-		for {
-			if _, err := client.Read(buf); err != nil {
-				return
-			}
-		}
-	}()
-
-	// Send 5 commands rapidly. Only 2 should produce events (burst limit).
-	for i := 0; i < 5; i++ {
+	// Send 5 commands rapidly. Exactly burst (2) must produce line events;
+	// excess commands are dropped and emit a deduplicated throttle notice (#30).
+	const sent = 5
+	for i := 0; i < sent; i++ {
 		if _, err := client.Write([]byte("봐\n")); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	// We expect at most burst (2) line events. Collect what arrives in a short window.
-	received := 0
-	timeout := time.After(500 * time.Millisecond)
-	for received < 5 {
-		select {
-		case ev := <-events:
-			if ev.Kind == EventLine {
-				received++
-			}
-		case <-timeout:
-			goto check
-		}
+	received, throttled := awaitRateLimitOutcome(events, output, 2, 1)
+	if received != 2 {
+		t.Fatalf("received %d line events, want exactly %d (burst)", received, 2)
 	}
-check:
-	if received > 2 {
-		t.Fatalf("received %d line events, expected at most %d (burst)", received, 2)
+	if throttled < 1 {
+		t.Fatalf("client received %d throttle messages, want at least 1", throttled)
 	}
 
 	close(commands)
 	waitDone(t, done)
 	_ = client.Close()
+}
+
+func TestSessionDefaultRateLimiterWiring(t *testing.T) {
+	// Production wiring constructs sessions with no rate-limiter option, so
+	// New must install the default limiter and enforce its effective window cap
+	// min(DefaultBurstRate, DefaultSustainRate) end to end (#30).
+	client, _, events, commands, done := startTestSession(t)
+	output := drainClientOutput(client)
+
+	wantAllowed := min(DefaultBurstRate, DefaultSustainRate)
+	const extra = 5
+	sent := wantAllowed + extra
+	for i := 0; i < sent; i++ {
+		if _, err := client.Write([]byte("봐\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	received, throttled := awaitRateLimitOutcome(events, output, wantAllowed, 1)
+	if received != wantAllowed {
+		t.Fatalf("received %d line events, want exactly %d", received, wantAllowed)
+	}
+	if throttled < 1 {
+		t.Fatalf("client received %d throttle messages, want at least 1", throttled)
+	}
+
+	close(commands)
+	waitDone(t, done)
+	_ = client.Close()
+}
+
+func drainClientOutput(client net.Conn) func() string {
+	var mu sync.Mutex
+	var buf strings.Builder
+	go func() {
+		tmp := make([]byte, 256)
+		for {
+			n, err := client.Read(tmp)
+			if n > 0 {
+				mu.Lock()
+				buf.Write(tmp[:n])
+				mu.Unlock()
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return buf.String()
+	}
+}
+
+func awaitRateLimitOutcome(events <-chan Event, output func() string, wantEvents, wantMinThrottles int) (int, int) {
+	received := 0
+	deadline := time.Now().Add(2 * time.Second)
+	settleUntil := time.Time{}
+	for time.Now().Before(deadline) {
+		select {
+		case ev := <-events:
+			if ev.Kind == EventLine {
+				received++
+			}
+			continue
+		default:
+		}
+		throttled := strings.Count(output(), ThrottleMessage)
+		if received > wantEvents {
+			return received, throttled
+		}
+		if received == wantEvents && throttled >= wantMinThrottles {
+			if settleUntil.IsZero() {
+				settleUntil = time.Now().Add(80 * time.Millisecond)
+			} else if !time.Now().Before(settleUntil) {
+				return received, throttled
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return received, strings.Count(output(), ThrottleMessage)
 }
 
 func TestSessionConcurrentThrottleAndCommandWritesNoRace(t *testing.T) {
