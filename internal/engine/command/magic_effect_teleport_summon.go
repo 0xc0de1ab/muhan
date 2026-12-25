@@ -9,8 +9,8 @@ import (
 	"github.com/0xc0de1ab/muhan/internal/world/model"
 )
 
-// MagicEffectAgent4World defines the world interface for space-time spells.
-type MagicEffectAgent4World interface {
+// MagicEffectTeleportSummonWorld defines the world interface for space-time spells.
+type MagicEffectTeleportSummonWorld interface {
 	StatusWorld
 	MovePlayerToRoom(model.PlayerID, model.RoomID) error
 	AllRoomIDs() []model.RoomID
@@ -82,7 +82,7 @@ func findActivePlayerTarget(ctx *Context, world StatusWorld, name string) (magic
 }
 
 // findRandomTeleportRoom selects a random room from the world that is a valid teleport destination.
-func findRandomTeleportRoom(world MagicEffectAgent4World, targetLevel int) (model.RoomID, error) {
+func findRandomTeleportRoom(world MagicEffectTeleportSummonWorld, targetLevel int) (model.RoomID, error) {
 	allIDs := world.AllRoomIDs()
 	if len(allIDs) == 0 {
 		return "", fmt.Errorf("no rooms in world")
@@ -121,7 +121,7 @@ func teleportTargetResistsLikeLegacy(actor model.Creature, target magicEffectTar
 
 // ApplyMagicTeleport handles magicPowerTeleport (C's teleport in magic4.c).
 func ApplyMagicTeleport(ctx *Context, world StatusWorld, actor model.Creature, object model.ObjectInstance, resolved ResolvedCommand) (bool, error) {
-	mover, ok := world.(MagicEffectAgent4World)
+	mover, ok := world.(MagicEffectTeleportSummonWorld)
 	if !ok {
 		return false, fmt.Errorf("world does not support teleport methods")
 	}
@@ -239,7 +239,7 @@ func ApplyMagicTeleport(ctx *Context, world StatusWorld, actor model.Creature, o
 
 // ApplyMagicSummon handles magicPowerSummon (C's summon in magic5.c).
 func ApplyMagicSummon(ctx *Context, world StatusWorld, actor model.Creature, object model.ObjectInstance, resolved ResolvedCommand) (bool, error) {
-	mover, ok := world.(MagicEffectAgent4World)
+	mover, ok := world.(MagicEffectTeleportSummonWorld)
 	if !ok {
 		return false, fmt.Errorf("world does not support summon methods")
 	}

@@ -291,7 +291,7 @@ func magicEffectRemoveCurse(ctx *Context, world StatusWorld, actor model.Creatur
 	// Send message to target if they are a player
 	if target.hasPlayer && !target.player.ID.IsZero() {
 		targetMsg := fmt.Sprintf("\n%s%s 당신의 몸에 손을 통해 성스러운 기운을\n주입합니다.\n당신의 몸에서 저주가 물러가는 것이 느껴집니다.\n", actorName, krtext.Particle(actorName, '1'))
-		sendToPlayerAgent3(ctx, target.player.ID, targetMsg)
+		sendToPlayerEnchantCurse(ctx, target.player.ID, targetMsg)
 	}
 
 	// Room broadcast excluding caster and target
@@ -422,7 +422,7 @@ func magicEffectCurse(ctx *Context, world StatusWorld, actor model.Creature, obj
 	// Send message to target if they are a player
 	if target.hasPlayer && !target.player.ID.IsZero() {
 		targetMsg := fmt.Sprintf("\n%s%s 당신의 몸에 손을 통해 저주의 기운을 불어 넣습니다.\n", actorName, krtext.Particle(actorName, '1'))
-		sendToPlayerAgent3(ctx, target.player.ID, targetMsg)
+		sendToPlayerEnchantCurse(ctx, target.player.ID, targetMsg)
 	}
 
 	// Room broadcast excluding caster and target
@@ -475,7 +475,7 @@ func isWeapon(world InventoryWorld, object model.ObjectInstance) bool {
 	return (legacyType >= 0 && legacyType <= 4) || objectKindIs(world, object, model.ObjectKindWeapon)
 }
 
-func sendToPlayerAgent3(ctx *Context, playerID model.PlayerID, text string) error {
+func sendToPlayerEnchantCurse(ctx *Context, playerID model.PlayerID, text string) error {
 	if ctx == nil || ctx.Values == nil || playerID.IsZero() || text == "" {
 		return nil
 	}

@@ -167,7 +167,7 @@ func NewTeachHandler(world TeachWorld) Handler {
 		actorName := attackCreatureName(actor)
 		if !target.player.ID.IsZero() {
 			targetMsg := "\n" + actorName + krtext.Particle(actorName, '1') + " " + spellDisplay + " 주술의 시범을 보이며 주문 전수를 시킵니다.\n오옷~~~ 이 주문을 외우자 주위에 이상한 기운이 모이는 것이 그 \n그 사람에게 상당한 도움이 될 것 같습니다.\n"
-			_ = sendToPlayerAgent3(ctx, target.player.ID, targetMsg)
+			_ = sendToPlayerEnchantCurse(ctx, target.player.ID, targetMsg)
 		}
 
 		roomMsg := "\n" + actorName + krtext.Particle(actorName, '1') + " " + targetDisplay + "에게 " + spellDisplay + " 주술의 시범을 보이며 주문 전수를 \n시킵니다.\n오옷~~~ 이 주문을 외우자 주위에 이상한 기운이 모이는 것이\n그 사람에게 상당한 도움이 될 것 같습니다.\n"

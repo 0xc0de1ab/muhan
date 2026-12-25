@@ -11,9 +11,9 @@ import (
 	"github.com/0xc0de1ab/muhan/internal/world/model"
 )
 
-// ApplyMagicPowerEffectAgent2 dispatches Agent 2's spell effects.
+// ApplyMagicPowerEffectDrainCharm dispatches drain and charm spell effects.
 // Returns (handled, success, error).
-func ApplyMagicPowerEffectAgent2(
+func ApplyMagicPowerEffectDrainCharm(
 	ctx *Context,
 	world StatusWorld,
 	actor model.Creature,

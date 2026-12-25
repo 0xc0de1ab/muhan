@@ -61,7 +61,7 @@ func TestMagicEffectMagicTrackSuccess(t *testing.T) {
 		},
 	}
 
-	handled, success, err := ApplyMagicPowerEffectAgent5(
+	handled, success, err := ApplyMagicPowerEffectTrackLocate(
 		ctx,
 		runtime,
 		alice,
@@ -70,7 +70,7 @@ func TestMagicEffectMagicTrackSuccess(t *testing.T) {
 		magicPowerMagicTrack,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent5 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectTrackLocate error = %v", err)
 	}
 	if !handled {
 		t.Fatalf("expected handled = true")
@@ -219,7 +219,7 @@ func TestMagicEffectMagicTrackMarriageReject(t *testing.T) {
 		},
 	}
 
-	handled, success, err := ApplyMagicPowerEffectAgent5(
+	handled, success, err := ApplyMagicPowerEffectTrackLocate(
 		ctx,
 		runtime,
 		alice,
@@ -228,7 +228,7 @@ func TestMagicEffectMagicTrackMarriageReject(t *testing.T) {
 		magicPowerMagicTrack,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent5 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectTrackLocate error = %v", err)
 	}
 	if !handled {
 		t.Fatalf("expected handled = true")
@@ -294,7 +294,7 @@ func TestMagicEffectMagicTrackDailyLimit(t *testing.T) {
 		},
 	}
 
-	handled, success, err := ApplyMagicPowerEffectAgent5(
+	handled, success, err := ApplyMagicPowerEffectTrackLocate(
 		ctx,
 		runtime,
 		alice,
@@ -303,7 +303,7 @@ func TestMagicEffectMagicTrackDailyLimit(t *testing.T) {
 		magicPowerMagicTrack,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent5 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectTrackLocate error = %v", err)
 	}
 	if !handled {
 		t.Fatalf("expected handled = true")
@@ -339,7 +339,7 @@ func TestMagicEffectMagicTrackExplicitSelfTargetsUseFindWhoBranchLikeLegacy(t *t
 				},
 			}
 
-			handled, success, err := ApplyMagicPowerEffectAgent5(
+			handled, success, err := ApplyMagicPowerEffectTrackLocate(
 				ctx,
 				runtime,
 				alice,
@@ -348,7 +348,7 @@ func TestMagicEffectMagicTrackExplicitSelfTargetsUseFindWhoBranchLikeLegacy(t *t
 				magicPowerMagicTrack,
 			)
 			if err != nil {
-				t.Fatalf("ApplyMagicPowerEffectAgent5 error = %v", err)
+				t.Fatalf("ApplyMagicPowerEffectTrackLocate error = %v", err)
 			}
 			if !handled {
 				t.Fatalf("handled = false, want true")
@@ -421,7 +421,7 @@ func TestMagicEffectMagicTrackRoomLimitIgnoresPDMINVOccupants(t *testing.T) {
 		},
 	}
 
-	handled, success, err := ApplyMagicPowerEffectAgent5(
+	handled, success, err := ApplyMagicPowerEffectTrackLocate(
 		ctx,
 		runtime,
 		alice,
@@ -430,7 +430,7 @@ func TestMagicEffectMagicTrackRoomLimitIgnoresPDMINVOccupants(t *testing.T) {
 		magicPowerMagicTrack,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent5 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectTrackLocate error = %v", err)
 	}
 	if !handled {
 		t.Fatalf("handled = false, want true")
@@ -491,7 +491,7 @@ func TestMagicEffectMagicTrackOnlyFamilyBlocksCaretakerMismatchLikeLegacy(t *tes
 		},
 	}
 
-	handled, success, err := ApplyMagicPowerEffectAgent5(
+	handled, success, err := ApplyMagicPowerEffectTrackLocate(
 		ctx,
 		runtime,
 		alice,
@@ -500,7 +500,7 @@ func TestMagicEffectMagicTrackOnlyFamilyBlocksCaretakerMismatchLikeLegacy(t *tes
 		magicPowerMagicTrack,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent5 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectTrackLocate error = %v", err)
 	}
 	if !handled {
 		t.Fatalf("handled = false, want true")
@@ -568,7 +568,7 @@ func TestMagicEffectLocatePlayerSuccess(t *testing.T) {
 		},
 	}
 
-	handled, success, err := ApplyMagicPowerEffectAgent5(
+	handled, success, err := ApplyMagicPowerEffectTrackLocate(
 		ctx,
 		runtime,
 		alice,
@@ -577,7 +577,7 @@ func TestMagicEffectLocatePlayerSuccess(t *testing.T) {
 		magicPowerLocatePlayer,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent5 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectTrackLocate error = %v", err)
 	}
 	if !handled {
 		t.Fatalf("expected handled = true")
@@ -656,7 +656,7 @@ func TestMagicEffectLocatePlayerLegacyClassGates(t *testing.T) {
 				},
 			}
 
-			handled, success, err := ApplyMagicPowerEffectAgent5(
+			handled, success, err := ApplyMagicPowerEffectTrackLocate(
 				ctx,
 				runtime,
 				alice,
@@ -665,7 +665,7 @@ func TestMagicEffectLocatePlayerLegacyClassGates(t *testing.T) {
 				magicPowerLocatePlayer,
 			)
 			if err != nil {
-				t.Fatalf("ApplyMagicPowerEffectAgent5 error = %v", err)
+				t.Fatalf("ApplyMagicPowerEffectTrackLocate error = %v", err)
 			}
 			if !handled {
 				t.Fatalf("expected handled = true")

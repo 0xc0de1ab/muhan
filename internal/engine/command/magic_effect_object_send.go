@@ -165,7 +165,7 @@ func magicEffectObjectSend(
 		targetMsg := fmt.Sprintf("\n갑자기 하늘에서 무언가가 하늘에서 뚝 떨어졌습니다.\n자세히 보니 %s인데, %s%s 물건을 전송한 것 같습니다.\n", objName, actorName, krtext.Particle(actorName, '1'))
 
 		var targetSessionID string
-		sessions := getActiveSessionsAgent6(ctx)
+		sessions := getActiveSessionsObjectSend(ctx)
 		for _, s := range sessions {
 			if s.ActorID == string(targetPlayer.ID) {
 				targetSessionID = s.ID
@@ -298,7 +298,7 @@ func magicObjectWeightless(world StatusWorld, object model.ObjectInstance) bool 
 		objectHasAnyPropertyFlag(world, object, "weightless", "owtles")
 }
 
-func getActiveSessionsAgent6(ctx *Context) []activeSession {
+func getActiveSessionsObjectSend(ctx *Context) []activeSession {
 	if ctx == nil || ctx.Values == nil {
 		return nil
 	}

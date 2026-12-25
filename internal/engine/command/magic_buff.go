@@ -96,7 +96,7 @@ func magicEffectBless(ctx *Context, world StatusWorld, actor model.Creature, obj
 		}
 		ctx.WriteString(fmt.Sprintf("\n당신은 한쪽손을 %s의 머리에 얹으며 성현주를 외웁니다.\n그의 머리에서 삼매광이 뿜어져 나와 성스러운 기운이 몸을 휘감습니다.\n", targetName))
 		if target.hasPlayer {
-			_ = sendToPlayerAgent3(ctx, target.player.ID, fmt.Sprintf("\n%s이 당신의 머리에 한쪽손을 얹으며 성현주를 외웁니다.\n당신의 머리에서 삼매광이 뿜어져 나와 성스러운 기운이 몸을\n휘감습니다.\n", actorName))
+			_ = sendToPlayerEnchantCurse(ctx, target.player.ID, fmt.Sprintf("\n%s이 당신의 머리에 한쪽손을 얹으며 성현주를 외웁니다.\n당신의 머리에서 삼매광이 뿜어져 나와 성스러운 기운이 몸을\n휘감습니다.\n", actorName))
 		}
 		var targetPlayerID model.PlayerID
 		if target.hasPlayer {
@@ -198,7 +198,7 @@ func magicEffectProtection(ctx *Context, world StatusWorld, actor model.Creature
 		}
 		ctx.WriteString(fmt.Sprintf("%s의 몸에 수호인을 그리며 수호진의 주문을 걸었습니다.\n빛의 수호령들이 그의 주위를 둘러싸며 방어의 진을 형성했습니다.\n", targetName))
 		if target.hasPlayer {
-			_ = sendToPlayerAgent3(ctx, target.player.ID, fmt.Sprintf("%s이 당신의 몸에 수호인을 그리며 주문을 걸었습니다.\n빛의 수호령들이 당신의 주위를 둘러싸며 방어의 진을 형성했습니다.\n", actorName))
+			_ = sendToPlayerEnchantCurse(ctx, target.player.ID, fmt.Sprintf("%s이 당신의 몸에 수호인을 그리며 주문을 걸었습니다.\n빛의 수호령들이 당신의 주위를 둘러싸며 방어의 진을 형성했습니다.\n", actorName))
 		}
 		var targetPlayerID model.PlayerID
 		if target.hasPlayer {

@@ -75,3 +75,4 @@ dist/
 
 # Legacy C build objects
 *.o
+util/muddle/muddle

@@ -16,9 +16,9 @@ import (
 // LegacyDataRootOverride overrides the default data root directory lookup in tests.
 var LegacyDataRootOverride string
 
-// ApplyMagicPowerEffectAgent5 dispatches Agent 5's spell effects.
+// ApplyMagicPowerEffectTrackLocate dispatches track and locate spell effects.
 // Returns (handled, success, error).
-func ApplyMagicPowerEffectAgent5(
+func ApplyMagicPowerEffectTrackLocate(
 	ctx *Context,
 	world StatusWorld,
 	actor model.Creature,

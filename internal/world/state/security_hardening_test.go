@@ -194,3 +194,42 @@ func TestQueueFlushDirtyWhenQueueFullKeepsDirtyAndRetriesNextFlush(t *testing.T)
 		t.Fatalf("expected persisted file after retry flush at %s: %v", savePath, err)
 	}
 }
+
+func TestSetCreatureStatLevelMirrorsCanonicalLevel(t *testing.T) {
+	loaded := worldload.NewWorld()
+	if err := loaded.AddRoom(model.Room{ID: "room:00001", DisplayName: "광장"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := loaded.AddPlayer(model.Player{
+		ID:          "player:lvl",
+		DisplayName: "lvl",
+		CreatureID:  "creature:lvl",
+		RoomID:      "room:00001",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := loaded.AddCreature(model.Creature{
+		ID:          "creature:lvl",
+		Kind:        model.CreatureKindPlayer,
+		DisplayName: "lvl",
+		PlayerID:    "player:lvl",
+		Level:       1,
+		RoomID:      "room:00001",
+		Stats:       map[string]int{"level": 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := NewWorld(loaded)
+	defer w.Close()
+
+	if err := w.SetCreatureStat("creature:lvl", "level", 42); err != nil {
+		t.Fatal(err)
+	}
+	c, ok := w.Creature("creature:lvl")
+	if !ok {
+		t.Fatal("creature missing")
+	}
+	if c.Level != 42 || c.Stats["level"] != 42 {
+		t.Fatalf("level mismatch after SetCreatureStat: Level=%d Stats[level]=%d, want 42/42", c.Level, c.Stats["level"])
+	}
+}

@@ -25,7 +25,7 @@ func TestMagicEffectDrainExpSelf(t *testing.T) {
 	runtime := state.NewWorld(loaded)
 	ctx := &Context{ActorID: "player:alice"}
 
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -34,7 +34,7 @@ func TestMagicEffectDrainExpSelf(t *testing.T) {
 		magicPowerDrainExp,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled {
 		t.Fatalf("Expected handled to be true")
@@ -100,7 +100,7 @@ func TestMagicEffectDrainExpTarget(t *testing.T) {
 	ctx := &Context{ActorID: "player:alice"}
 
 	// Apply magicPowerDrainExp on Bob
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -109,7 +109,7 @@ func TestMagicEffectDrainExpTarget(t *testing.T) {
 		magicPowerDrainExp,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || !success {
 		t.Fatalf("Expected handled/success to be true, got %t/%t", handled, success)
@@ -232,7 +232,7 @@ func TestMagicEffectDrainExpLegacyRestrictions(t *testing.T) {
 			runtime := state.NewWorld(loaded)
 			ctx := &Context{ActorID: "player:alice"}
 
-			handled, success, err := ApplyMagicPowerEffectAgent2(
+			handled, success, err := ApplyMagicPowerEffectDrainCharm(
 				ctx,
 				runtime,
 				alice,
@@ -241,7 +241,7 @@ func TestMagicEffectDrainExpLegacyRestrictions(t *testing.T) {
 				magicPowerDrainExp,
 			)
 			if err != nil {
-				t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+				t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 			}
 			if !handled || success {
 				t.Fatalf("handled/success = %t/%t, want true/false", handled, success)
@@ -274,7 +274,7 @@ func TestMagicEffectDrainExpNamedSelfUsesTargetBranchLikeLegacy(t *testing.T) {
 	runtime := state.NewWorld(loaded)
 	ctx := &Context{ActorID: "player:alice"}
 
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -283,7 +283,7 @@ func TestMagicEffectDrainExpNamedSelfUsesTargetBranchLikeLegacy(t *testing.T) {
 		magicPowerDrainExp,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || !success {
 		t.Fatalf("handled/success = %t/%t, want true/true", handled, success)
@@ -322,7 +322,7 @@ func TestMagicEffectDrainExpPotionRejectsTarget(t *testing.T) {
 	ctx := &Context{ActorID: "player:alice"}
 	potion := model.ObjectInstance{ID: "object:drain-potion", Properties: map[string]string{"type": "6"}}
 
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -331,7 +331,7 @@ func TestMagicEffectDrainExpPotionRejectsTarget(t *testing.T) {
 		magicPowerDrainExp,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || success {
 		t.Fatalf("handled/success = %t/%t, want true/false", handled, success)
@@ -355,7 +355,7 @@ func TestMagicEffectDrainExpPotionRejectsMissingTargetBeforeLookup(t *testing.T)
 	ctx := &Context{ActorID: "player:alice"}
 	potion := model.ObjectInstance{ID: "object:drain-potion", Properties: map[string]string{"type": "6"}}
 
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -364,7 +364,7 @@ func TestMagicEffectDrainExpPotionRejectsMissingTargetBeforeLookup(t *testing.T)
 		magicPowerDrainExp,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || success {
 		t.Fatalf("handled/success = %t/%t, want true/false", handled, success)
@@ -412,7 +412,7 @@ func TestMagicEffectDrainExpWandTargetUsesObjectDice(t *testing.T) {
 		Properties: map[string]string{"type": "8", "pDice": "37"},
 	}
 
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -421,7 +421,7 @@ func TestMagicEffectDrainExpWandTargetUsesObjectDice(t *testing.T) {
 		magicPowerDrainExp,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || !success {
 		t.Fatalf("handled/success = %t/%t, want true/true", handled, success)
@@ -441,7 +441,7 @@ func TestMagicEffectCharmSelf(t *testing.T) {
 	runtime := state.NewWorld(loaded)
 	ctx := &Context{ActorID: "player:alice"}
 
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -450,7 +450,7 @@ func TestMagicEffectCharmSelf(t *testing.T) {
 		magicPowerCharm,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || !success {
 		t.Fatalf("Expected handled/success to be true")
@@ -476,7 +476,7 @@ func TestMagicEffectCharmExplicitSelfAliasMissesLikeLegacy(t *testing.T) {
 	runtime := state.NewWorld(loaded)
 	ctx := &Context{ActorID: "player:alice"}
 
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -485,7 +485,7 @@ func TestMagicEffectCharmExplicitSelfAliasMissesLikeLegacy(t *testing.T) {
 		magicPowerCharm,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || success {
 		t.Fatalf("handled/success = %t/%t, want true/false", handled, success)
@@ -505,7 +505,7 @@ func TestMagicEffectCharmNamedSelfUsesTargetBranchLikeLegacy(t *testing.T) {
 	runtime := state.NewWorld(loaded)
 	ctx := &Context{ActorID: "player:alice"}
 
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -514,7 +514,7 @@ func TestMagicEffectCharmNamedSelfUsesTargetBranchLikeLegacy(t *testing.T) {
 		magicPowerCharm,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || !success {
 		t.Fatalf("handled/success = %t/%t, want true/true", handled, success)
@@ -543,7 +543,7 @@ func TestMagicEffectCharmPotionUsesLegacySelfOutput(t *testing.T) {
 		Properties: map[string]string{"type": "6"},
 	}
 
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -552,7 +552,7 @@ func TestMagicEffectCharmPotionUsesLegacySelfOutput(t *testing.T) {
 		magicPowerCharm,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || !success {
 		t.Fatalf("handled/success = %t/%t, want true/true", handled, success)
@@ -593,7 +593,7 @@ func TestMagicEffectCharmPotionRejectsTarget(t *testing.T) {
 		Properties: map[string]string{"type": "6"},
 	}
 
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -602,7 +602,7 @@ func TestMagicEffectCharmPotionRejectsTarget(t *testing.T) {
 		magicPowerCharm,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || success {
 		t.Fatalf("handled/success = %t/%t, want true/false", handled, success)
@@ -623,7 +623,7 @@ func TestMagicEffectCharmMissingTargetUsesLegacyText(t *testing.T) {
 		Properties: map[string]string{"type": "7"},
 	}
 
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -632,7 +632,7 @@ func TestMagicEffectCharmMissingTargetUsesLegacyText(t *testing.T) {
 		magicPowerCharm,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || success {
 		t.Fatalf("handled/success = %t/%t, want true/false", handled, success)
@@ -653,7 +653,7 @@ func TestMagicEffectCharmPotionRejectsMissingTargetBeforeLookup(t *testing.T) {
 		Properties: map[string]string{"type": "6"},
 	}
 
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -662,7 +662,7 @@ func TestMagicEffectCharmPotionRejectsMissingTargetBeforeLookup(t *testing.T) {
 		magicPowerCharm,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || success {
 		t.Fatalf("handled/success = %t/%t, want true/false", handled, success)
@@ -683,7 +683,7 @@ func TestMagicEffectCharmSurvivalUsesLegacyText(t *testing.T) {
 	runtime := state.NewWorld(loaded)
 	ctx := &Context{ActorID: "player:alice"}
 
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -692,7 +692,7 @@ func TestMagicEffectCharmSurvivalUsesLegacyText(t *testing.T) {
 		magicPowerCharm,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || success {
 		t.Fatalf("handled/success = %t/%t, want true/false", handled, success)
@@ -738,7 +738,7 @@ func TestMagicEffectCharmTarget(t *testing.T) {
 	runtime := state.NewWorld(loaded)
 	ctx := &Context{ActorID: "player:alice"}
 
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -747,7 +747,7 @@ func TestMagicEffectCharmTarget(t *testing.T) {
 		magicPowerCharm,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || !success {
 		t.Fatalf("Expected handled/success to be true")
@@ -778,7 +778,7 @@ func TestMagicEffectCharmTarget(t *testing.T) {
 	runtime = state.NewWorld(loaded)
 	ctx = &Context{ActorID: "player:alice"}
 
-	handled, success, err = ApplyMagicPowerEffectAgent2(
+	handled, success, err = ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -787,7 +787,7 @@ func TestMagicEffectCharmTarget(t *testing.T) {
 		magicPowerCharm,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || success {
 		t.Fatalf("handled/success = %t/%t, want true/false", handled, success)
@@ -820,7 +820,7 @@ func TestMagicEffectRmGongSelf(t *testing.T) {
 	runtime := state.NewWorld(loaded)
 	ctx := &Context{ActorID: "player:alice"}
 
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -829,7 +829,7 @@ func TestMagicEffectRmGongSelf(t *testing.T) {
 		magicPowerRmGong,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || !success {
 		t.Fatalf("Expected handled/success to be true")
@@ -857,7 +857,7 @@ func TestMagicEffectRmGongExplicitSelfAliasMissesLikeLegacy(t *testing.T) {
 	runtime := state.NewWorld(loaded)
 	ctx := &Context{ActorID: "player:alice"}
 
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -866,7 +866,7 @@ func TestMagicEffectRmGongExplicitSelfAliasMissesLikeLegacy(t *testing.T) {
 		magicPowerRmGong,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || success {
 		t.Fatalf("handled/success = %t/%t, want true/false", handled, success)
@@ -893,7 +893,7 @@ func TestMagicEffectRmGongNamedSelfUsesTargetBranchLikeLegacy(t *testing.T) {
 	runtime := state.NewWorld(loaded)
 	ctx := &Context{ActorID: "player:alice"}
 
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -902,7 +902,7 @@ func TestMagicEffectRmGongNamedSelfUsesTargetBranchLikeLegacy(t *testing.T) {
 		magicPowerRmGong,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || !success {
 		t.Fatalf("handled/success = %t/%t, want true/true", handled, success)
@@ -951,7 +951,7 @@ func TestMagicEffectRmGongPotionUsesLegacyOutput(t *testing.T) {
 				Properties: map[string]string{"type": "6"},
 			}
 
-			handled, success, err := ApplyMagicPowerEffectAgent2(
+			handled, success, err := ApplyMagicPowerEffectDrainCharm(
 				ctx,
 				runtime,
 				alice,
@@ -960,7 +960,7 @@ func TestMagicEffectRmGongPotionUsesLegacyOutput(t *testing.T) {
 				magicPowerRmGong,
 			)
 			if err != nil {
-				t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+				t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 			}
 			if !handled || !success {
 				t.Fatalf("handled/success = %t/%t, want true/true", handled, success)
@@ -1032,7 +1032,7 @@ func TestMagicEffectRmGongPotionRejectsExplicitTargetBeforeLookup(t *testing.T) 
 		Properties: map[string]string{"type": "6"},
 	}
 
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -1041,7 +1041,7 @@ func TestMagicEffectRmGongPotionRejectsExplicitTargetBeforeLookup(t *testing.T) 
 		magicPowerRmGong,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || success {
 		t.Fatalf("handled/success = %t/%t, want true/false", handled, success)
@@ -1079,7 +1079,7 @@ func TestMagicEffectRmGongTarget(t *testing.T) {
 	runtime := state.NewWorld(loaded)
 	ctx := &Context{ActorID: "player:alice"}
 
-	handled, success, err := ApplyMagicPowerEffectAgent2(
+	handled, success, err := ApplyMagicPowerEffectDrainCharm(
 		ctx,
 		runtime,
 		alice,
@@ -1088,7 +1088,7 @@ func TestMagicEffectRmGongTarget(t *testing.T) {
 		magicPowerRmGong,
 	)
 	if err != nil {
-		t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+		t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 	}
 	if !handled || !success {
 		t.Fatalf("Expected handled/success to be true")
@@ -1106,7 +1106,7 @@ func TestMagicEffectRmGongTarget(t *testing.T) {
 	}
 }
 
-func TestMagicEffectAgent2TargetMessagesResolveActiveSession(t *testing.T) {
+func TestMagicEffectDrainCharmTargetMessagesResolveActiveSession(t *testing.T) {
 	tests := []struct {
 		name      string
 		power     int
@@ -1195,7 +1195,7 @@ func TestMagicEffectAgent2TargetMessagesResolveActiveSession(t *testing.T) {
 				},
 			}
 
-			handled, success, err := ApplyMagicPowerEffectAgent2(
+			handled, success, err := ApplyMagicPowerEffectDrainCharm(
 				ctx,
 				runtime,
 				alice,
@@ -1204,7 +1204,7 @@ func TestMagicEffectAgent2TargetMessagesResolveActiveSession(t *testing.T) {
 				tt.power,
 			)
 			if err != nil {
-				t.Fatalf("ApplyMagicPowerEffectAgent2 error = %v", err)
+				t.Fatalf("ApplyMagicPowerEffectDrainCharm error = %v", err)
 			}
 			if !handled || !success {
 				t.Fatalf("handled/success = %t/%t, want true/true", handled, success)

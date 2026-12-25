@@ -624,7 +624,7 @@ func TestHardeningApplyClassChangeLevelDownClampsAndDeducts20MP(t *testing.T) {
 	}
 }
 
-func TestHardeningMagicEffectAgent5UsesDBRootWithoutHardcodedWorkspacePath(t *testing.T) {
+func TestHardeningMagicEffectTrackLocateUsesDBRootWithoutHardcodedWorkspacePath(t *testing.T) {
 	prevOverride := LegacyDataRootOverride
 	LegacyDataRootOverride = ""
 	defer func() { LegacyDataRootOverride = prevOverride }()

@@ -824,6 +824,9 @@ func (w *World) SetCreatureStat(creatureID model.CreatureID, key string, value i
 		creature.Stats = map[string]int{}
 	}
 	creature.Stats[key] = value
+	if key == "level" && value >= 0 {
+		creature.Level = value
+	}
 	w.creatures[creatureID] = creature
 
 	if !creature.PlayerID.IsZero() {

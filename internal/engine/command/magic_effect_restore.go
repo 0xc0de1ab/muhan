@@ -26,7 +26,7 @@ func setCreatureStat(world StatusWorld, id model.CreatureID, key string, val int
 	return updater.SetCreatureStat(id, key, val)
 }
 
-func sendToPlayerAgent1(ctx *Context, playerID model.PlayerID, text string) error {
+func sendToPlayerRestore(ctx *Context, playerID model.PlayerID, text string) error {
 	if playerID.IsZero() || ctx == nil || ctx.Values == nil {
 		return nil
 	}
@@ -238,7 +238,7 @@ func magicEffectRestore(
 		ctx.WriteString("\n" + targetName + "에게 무화연 잎을 먹이며 도주천의 주문을 외웁니다.\n그의 단전에 화기가 모이면서 도력이 회복됩니다.\n")
 		if target.hasPlayer {
 			targetMsg := "\n" + actorName + krtext.Particle(actorName, '1') + " 당신에게 무화연 잎을 먹이며 도주천의 주문을 \n외웁니다.\n당신의 단전에 화기가 모이면서 도력이 회복됩니다.\n"
-			if err := sendToPlayerAgent1(ctx, target.player.ID, targetMsg); err != nil {
+			if err := sendToPlayerRestore(ctx, target.player.ID, targetMsg); err != nil {
 				return false, err
 			}
 		}
@@ -250,7 +250,7 @@ func magicEffectRestore(
 		ctx.WriteString("\n" + targetName + "에게 무화연 잎을 먹이며 도주천의 주문을 외웁니다.\n하지만 아무런 반응도 일어나지 않습니다.\n")
 		if target.hasPlayer {
 			targetMsg := "\n" + actorName + krtext.Particle(actorName, '1') + " 당신에게 무화연 잎을 먹이며 도주천의 주문을 \n외웁니다.\n하지만 아무런 반응도 일어나지 않습니다.\n"
-			if err := sendToPlayerAgent1(ctx, target.player.ID, targetMsg); err != nil {
+			if err := sendToPlayerRestore(ctx, target.player.ID, targetMsg); err != nil {
 				return false, err
 			}
 		}

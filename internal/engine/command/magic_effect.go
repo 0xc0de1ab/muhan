@@ -190,10 +190,10 @@ func applyMagicPowerEffect(
 		return magicEffectApplyBasicOffensiveDamage(ctx, world, actor, object, resolved, magicPower)
 	}
 
-	if handled, success, err := ApplyMagicPowerEffectAgent5(ctx, world, actor, object, resolved, magicPower); handled {
+	if handled, success, err := ApplyMagicPowerEffectTrackLocate(ctx, world, actor, object, resolved, magicPower); handled {
 		return success, err
 	}
-	if handled, success, err := ApplyMagicPowerEffectAgent2(ctx, world, actor, object, resolved, magicPower); handled {
+	if handled, success, err := ApplyMagicPowerEffectDrainCharm(ctx, world, actor, object, resolved, magicPower); handled {
 		return success, err
 	}
 
