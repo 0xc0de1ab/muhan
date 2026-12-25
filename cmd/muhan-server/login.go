@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -27,6 +28,24 @@ const defaultListenAddr = ":4000"
 
 const loginNamePrompt = "\n당신의 이름은 무엇입니까? "
 
+// loginPasswordPrompt is the single uniform response to every non-empty name
+// at the login name step (#15), preventing account enumeration before the
+// password step.
+const loginPasswordPrompt = "암호를 넣어 주십시요: "
+
+// dummyBcryptHash is a valid bcrypt hash of a throwaway secret used to burn
+// identical CPU time when verifying nonexistent or non-authenticable accounts
+// (#15). Its verification result is always discarded.
+const dummyBcryptHash = "$2a$10$gD4ZKiqGO.ryH5Vs0Ho7Zu3O3nvWZjP60wPGJI8cD8x14MgxAYoX."
+
+// maxLoginNameProbes caps how many new-name candidates a single connection may
+// probe via the password gate -> creation confirm -> "아니오" cycle (#15).
+const maxLoginNameProbes = 10
+
+// maxAccountLoginFailures caps failed password attempts against one account
+// across all remote IPs before a temporary account-level lockout (#23).
+const maxAccountLoginFailures = 10
+
 const loginNewsWaitPrompt = "\n[엔터]를 누르십시요."
 
 const legacyCreateNewFamilyBroadcast = "\n### 새로운 무한 가족입니다. 많이 지켜봐 주세요."
@@ -48,6 +67,9 @@ type serverLoginState struct {
 	sitePassword string
 	remoteHost   string
 	create       serverLoginCreateState
+	pendingName  string // creation candidate name while at serverLoginPassword (#15)
+	loginDenied  bool   // existing account with missing hash or path-unsafe name (#15)
+	nameProbes   int    // creation-candidate password-gate probes in this session (#15)
 }
 
 type serverLoginCreateState struct {
@@ -76,13 +98,16 @@ type loginIPRecord struct {
 }
 
 type serverLoginManager struct {
-	mu         sync.Mutex
-	world      *state.World
-	root       string
-	sessions   map[session.ID]serverLoginState
-	ipFailures map[loginAttemptKey]*loginIPRecord // C5: IP+대상별 로그인 실패 추적
-	inFlight   map[loginAttemptKey]int            // 동시 비밀번호 검증 횟수 제한
-	getLoop    func() *game.Loop                  // S3: 중복 로그인 확인용
+	mu               sync.Mutex
+	world            *state.World
+	root             string
+	disableLegacyDES bool                             // #16/#22: bcrypt-only mode when true
+	sessions         map[session.ID]serverLoginState
+	ipFailures       map[loginAttemptKey]*loginIPRecord // C5: IP+대상별 로그인 실패 추적
+	accountFailures  map[string]*loginIPRecord          // #23: 분산 IP 대응 순수 계정 단위 실패 추적
+	inFlight         map[loginAttemptKey]int            // 동시 비밀번호 검증 횟수 제한 (IP+대상)
+	inFlightAccount  map[string]int                     // 동시 비밀번호 검증 횟수 제한 (계정 단위)
+	getLoop          func() *game.Loop                  // S3: 중복 로그인 확인용
 }
 
 func newServerLoginManager(world *state.World, root ...string) *serverLoginManager {
@@ -91,11 +116,13 @@ func newServerLoginManager(world *state.World, root ...string) *serverLoginManag
 		dbRoot = root[0]
 	}
 	return &serverLoginManager{
-		world:      world,
-		root:       dbRoot,
-		sessions:   map[session.ID]serverLoginState{},
-		ipFailures: map[loginAttemptKey]*loginIPRecord{},
-		inFlight:   map[loginAttemptKey]int{},
+		world:           world,
+		root:            dbRoot,
+		sessions:        map[session.ID]serverLoginState{},
+		ipFailures:      map[loginAttemptKey]*loginIPRecord{},
+		accountFailures: map[string]*loginIPRecord{},
+		inFlight:        map[loginAttemptKey]int{},
+		inFlightAccount: map[string]int{},
 	}
 }
 
@@ -140,22 +167,40 @@ func (m *serverLoginManager) cleanupIPFailuresLocked() {
 			delete(m.ipFailures, k)
 		}
 	}
+	for acct, rec := range m.accountFailures {
+		if now.Sub(rec.lastFailure) > 15*time.Minute && now.After(rec.blockedUntil) {
+			delete(m.accountFailures, acct)
+		}
+	}
 }
 
 func (m *serverLoginManager) recordFailureLocked(key loginAttemptKey) {
-	if key.remoteHost == "" || key.target == "" {
-		return
+	now := time.Now()
+	if key.remoteHost != "" && key.target != "" {
+		rec, exists := m.ipFailures[key]
+		if !exists {
+			rec = &loginIPRecord{}
+			m.ipFailures[key] = rec
+		}
+		rec.failures++
+		rec.lastFailure = now
+		if rec.failures >= 5 {
+			rec.blockedUntil = now.Add(5 * time.Minute)
+			rec.failures = 0
+		}
 	}
-	rec, exists := m.ipFailures[key]
-	if !exists {
-		rec = &loginIPRecord{}
-		m.ipFailures[key] = rec
-	}
-	rec.failures++
-	rec.lastFailure = time.Now()
-	if rec.failures >= 5 {
-		rec.blockedUntil = time.Now().Add(5 * time.Minute)
-		rec.failures = 0
+	if key.target != "" && key.target != "__site__" {
+		rec, exists := m.accountFailures[key.target]
+		if !exists {
+			rec = &loginIPRecord{}
+			m.accountFailures[key.target] = rec
+		}
+		rec.failures++
+		rec.lastFailure = now
+		if rec.failures >= maxAccountLoginFailures {
+			rec.blockedUntil = now.Add(5 * time.Minute)
+			rec.failures = 0
+		}
 	}
 }
 
@@ -179,37 +224,75 @@ func (m *serverLoginManager) handleLineDeferred(ctx context.Context, id session.
 	m.cleanupIPFailuresLocked()
 	login := m.sessions[id]
 
-	// C5: IP+대상 차단 여부 확인 (비밀번호/사이트암호 단계)
+	// C5 & #23: IP+대상 차단 및 순수 계정 단위 차단 확인 (비밀번호/사이트암호 단계)
 	var attemptKey loginAttemptKey
-	if login.remoteHost != "" {
-		switch login.step {
-		case serverLoginPassword:
-			attemptKey = loginAttemptKey{remoteHost: login.remoteHost, target: strings.ToLower(string(login.playerID))}
-		case serverLoginSitePassword:
+	var accountKey string
+	switch login.step {
+	case serverLoginPassword:
+		if login.playerID != "" {
+			accountKey = strings.ToLower(string(login.playerID))
+			if login.remoteHost != "" {
+				attemptKey = loginAttemptKey{remoteHost: login.remoteHost, target: accountKey}
+			}
+		}
+	case serverLoginSitePassword:
+		if login.remoteHost != "" {
 			attemptKey = loginAttemptKey{remoteHost: login.remoteHost, target: "__site__"}
 		}
-		if attemptKey.target != "" {
-			if rec, ok := m.ipFailures[attemptKey]; ok && time.Now().Before(rec.blockedUntil) {
-				delete(m.sessions, id)
-				m.mu.Unlock()
-				metrics.LoginFailures.Inc()
-				return game.UnauthenticatedLineResult{
-					Command: session.Command{
-						Write: "\r\n로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.\r\n",
-						Close: true,
-					},
-				}, nil
-			}
+	}
+	if attemptKey.target != "" {
+		if rec, ok := m.ipFailures[attemptKey]; ok && time.Now().Before(rec.blockedUntil) {
+			delete(m.sessions, id)
+			m.mu.Unlock()
+			metrics.LoginFailures.Inc()
+			return game.UnauthenticatedLineResult{
+				Command: session.Command{
+					Write: "\r\n로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.\r\n",
+					Close: true,
+					Echo:  session.EchoOn,
+				},
+			}, nil
+		}
+	}
+	if accountKey != "" {
+		if rec, ok := m.accountFailures[accountKey]; ok && time.Now().Before(rec.blockedUntil) {
+			delete(m.sessions, id)
+			m.mu.Unlock()
+			metrics.LoginFailures.Inc()
+			return game.UnauthenticatedLineResult{
+				Command: session.Command{
+					Write: "\r\n로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.\r\n",
+					Close: true,
+					Echo:  session.EchoOn,
+				},
+			}, nil
 		}
 	}
 
 	switch login.step {
 	case serverLoginPassword:
+		if login.playerID == "" {
+			// Creation candidate (#15): burn dummy bcrypt verification off the
+			// game loop for timing parity before revealing that the name is new.
+			m.mu.Unlock()
+			return game.UnauthenticatedLineResult{Deferred: func() game.UnauthenticatedCompletion {
+				legacycrypt.VerifyBcrypt(line, dummyBcryptHash)
+				return func() (game.UnauthenticatedLineResult, error) {
+					m.mu.Lock()
+					login, exists := m.sessions[id]
+					if !exists || login.step != serverLoginPassword || login.playerID != "" {
+						m.mu.Unlock()
+						return game.UnauthenticatedLineResult{}, fmt.Errorf("login session expired during verification")
+					}
+					return m.handleCreateCandidate(id, login)
+				}
+			}}, nil
+		}
 		player, ok := m.world.Player(login.playerID)
 		if !ok {
 			delete(m.sessions, id)
 			m.mu.Unlock()
-			return loginCommand("플레이어 정보를 다시 찾을 수 없습니다.\n" + loginNamePrompt), nil
+			return loginCommandWithEcho("플레이어 정보를 다시 찾을 수 없습니다.\n"+loginNamePrompt, session.EchoOn), nil
 		}
 		if attemptKey.target != "" {
 			failures := 0
@@ -224,18 +307,62 @@ func (m *serverLoginManager) handleLineDeferred(ctx context.Context, id session.
 					Command: session.Command{
 						Write: "\r\n로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.\r\n",
 						Close: true,
+						Echo:  session.EchoOn,
 					},
 				}, nil
 			}
 			m.inFlight[attemptKey]++
 		}
+		if accountKey != "" {
+			acctFailures := 0
+			if rec, ok := m.accountFailures[accountKey]; ok {
+				acctFailures = rec.failures
+			}
+			if acctFailures+m.inFlightAccount[accountKey] >= maxAccountLoginFailures {
+				if attemptKey.target != "" {
+					if m.inFlight[attemptKey] <= 1 {
+						delete(m.inFlight, attemptKey)
+					} else {
+						m.inFlight[attemptKey]--
+					}
+				}
+				delete(m.sessions, id)
+				m.mu.Unlock()
+				metrics.LoginFailures.Inc()
+				return game.UnauthenticatedLineResult{
+					Command: session.Command{
+						Write: "\r\n로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.\r\n",
+						Close: true,
+						Echo:  session.EchoOn,
+					},
+				}, nil
+			}
+			m.inFlightAccount[accountKey]++
+		}
 		storedHash := legacyPasswordHash(m.world, player)
+		loginDenied := login.loginDenied
+		disableLegacyDES := m.disableLegacyDES
 		m.mu.Unlock()
 
 		// Perform CPU-intensive password verify outside the lock and off the
 		// game loop (W-5); only the completion touches login or world state.
 		return game.UnauthenticatedLineResult{Deferred: func() game.UnauthenticatedCompletion {
-			verified := legacycrypt.Verify(line, storedHash)
+			verifyHash := storedHash
+			if loginDenied {
+				verifyHash = dummyBcryptHash
+			}
+			var verified bool
+			if !loginDenied && disableLegacyDES && !legacycrypt.IsBcryptHash(verifyHash) {
+				// #16/#22: bcrypt-only mode rejects legacy DES hashes while
+				// burning dummy bcrypt time for timing parity.
+				legacycrypt.VerifyBcrypt(line, dummyBcryptHash)
+				verified = false
+			} else {
+				verified = legacycrypt.Verify(line, verifyHash)
+				if loginDenied {
+					verified = false
+				}
+			}
 			var newHash string
 			var rehashed bool
 			if verified && !legacycrypt.IsBcryptHash(storedHash) {
@@ -254,6 +381,13 @@ func (m *serverLoginManager) handleLineDeferred(ctx context.Context, id session.
 						m.inFlight[attemptKey]--
 					}
 				}
+				if accountKey != "" {
+					if m.inFlightAccount[accountKey] <= 1 {
+						delete(m.inFlightAccount, accountKey)
+					} else {
+						m.inFlightAccount[accountKey]--
+					}
+				}
 				login, exists := m.sessions[id]
 				if !exists || login.step != serverLoginPassword {
 					m.mu.Unlock()
@@ -267,11 +401,11 @@ func (m *serverLoginManager) handleLineDeferred(ctx context.Context, id session.
 		passwordLen := legacyCreatePasswordByteLen(line)
 		if passwordLen > 14 {
 			m.mu.Unlock()
-			return loginCommand("입력된 암호가 너무 깁니다.\n암호를 다시 넣으십시요(3자이상 14자이하): "), nil
+			return loginCommandWithEcho("입력된 암호가 너무 깁니다.\n암호를 다시 넣으십시요(3자이상 14자이하): ", session.EchoOff), nil
 		}
 		if passwordLen < 3 {
 			m.mu.Unlock()
-			return loginCommand("입력된 암호가 너무 짧습니다.\n암호를 다시 넣으십시요(3자이상 14자이하): "), nil
+			return loginCommandWithEcho("입력된 암호가 너무 짧습니다.\n암호를 다시 넣으십시요(3자이상 14자이하): ", session.EchoOff), nil
 		}
 		m.mu.Unlock()
 
@@ -328,14 +462,14 @@ func (m *serverLoginManager) handleSitePassword(id session.ID, login serverLogin
 		metrics.LoginFailures.Inc()
 		delete(m.sessions, id)
 		return game.UnauthenticatedLineResult{
-			Command: session.Command{Write: "\r\nYour site is locked out.\r\n", Close: true},
+			Command: session.Command{Write: "\r\nYour site is locked out.\r\n", Close: true, Echo: session.EchoOn},
 		}, nil
 	}
 	if key.remoteHost != "" {
 		delete(m.ipFailures, key)
 	}
 	m.sessions[id] = serverLoginState{step: serverLoginName, remoteHost: login.remoteHost}
-	return loginCommand(loginNamePrompt), nil
+	return loginCommandWithEcho(loginNamePrompt, session.EchoOn), nil
 }
 
 func (m *serverLoginManager) handleName(id session.ID, login serverLoginState, line string) (game.UnauthenticatedLineResult, error) {
@@ -344,35 +478,46 @@ func (m *serverLoginManager) handleName(id session.ID, login serverLoginState, l
 		return loginCommand("이름은 한 자 이상이어야 합니다.\n" + loginNamePrompt), nil
 	}
 
-	player, ok := m.world.Player(model.PlayerID(name))
-	if !ok {
-		if msg := legacyCreateNameRejection(name); msg != "" {
-			return loginCommand(msg + loginNamePrompt), nil
+	// Anti-enumeration (#15): every non-empty name advances to the identical
+	// password prompt with local echo suppressed (#24). Existence, missing
+	// hashes, and path-unsafe names are only handled after the password step.
+	gate := serverLoginState{
+		step:        serverLoginPassword,
+		pendingName: name,
+		remoteHost:  login.remoteHost,
+		nameProbes:  login.nameProbes,
+	}
+	if player, ok := m.world.Player(model.PlayerID(name)); ok {
+		gate.playerID = player.ID
+		if loginNameIsPathUnsafe(name) || legacyPasswordHash(m.world, player) == "" {
+			gate.loginDenied = true
 		}
-		login.create = serverLoginCreateState{name: name}
-		login.step = serverLoginCreateConfirm
-		m.sessions[id] = login
-		return loginCommand(fmt.Sprintf("\n%s%s 하시겠습니까(예/아니오)? ", name, krtext.Particle(name, '4'))), nil
 	}
-	// Existing player: reject names that are path-unsafe. A stored name with path
-	// separators or traversal tokens would become a filename component on save and
-	// several legacy paths; refuse login so it can never reach a file operation.
-	// This is the path-safety floor (not the Hangul game policy, which is
-	// creation-only), so legitimate ASCII names like test fixtures still work.
-	if loginNameIsPathUnsafe(name) {
-		return loginCommand("해당 이름으로는 접속할 수 없습니다.\n" + loginNamePrompt), nil
-	}
-	if legacyPasswordHash(m.world, player) == "" {
-		delete(m.sessions, id)
-		return loginCommand("저장된 암호 정보를 찾을 수 없습니다.\n" + loginNamePrompt), nil
-	}
+	m.sessions[id] = gate
+	return loginCommandWithEcho(loginPasswordPrompt, session.EchoOff), nil
+}
 
-	m.sessions[id] = serverLoginState{
-		step:       serverLoginPassword,
-		playerID:   player.ID,
-		remoteHost: login.remoteHost,
+func (m *serverLoginManager) handleCreateCandidate(id session.ID, login serverLoginState) (game.UnauthenticatedLineResult, error) {
+	defer m.mu.Unlock()
+
+	name := login.pendingName
+	login.pendingName = ""
+	login.nameProbes++
+	if login.nameProbes > maxLoginNameProbes {
+		delete(m.sessions, id)
+		return game.UnauthenticatedLineResult{
+			Command: session.Command{Write: "\n접속을 끊습니다.\n\n", Close: true, Echo: session.EchoOn},
+		}, nil
 	}
-	return loginCommand("암호를 넣어 주십시요: "), nil
+	if msg := legacyCreateNameRejection(name); msg != "" {
+		login.step = serverLoginName
+		m.sessions[id] = login
+		return loginCommandWithEcho(msg+loginNamePrompt, session.EchoOn), nil
+	}
+	login.create = serverLoginCreateState{name: name}
+	login.step = serverLoginCreateConfirm
+	m.sessions[id] = login
+	return loginCommandWithEcho(fmt.Sprintf("\n%s%s 하시겠습니까(예/아니오)? ", name, krtext.Particle(name, '4')), session.EchoOn), nil
 }
 
 func (m *serverLoginManager) handlePasswordAfterVerify(id session.ID, login serverLoginState, line string, verified bool, rehashed bool, newHash string) (game.UnauthenticatedLineResult, error) {
@@ -381,16 +526,17 @@ func (m *serverLoginManager) handlePasswordAfterVerify(id session.ID, login serv
 	player, ok := m.world.Player(login.playerID)
 	if !ok {
 		delete(m.sessions, id)
-		return loginCommand("플레이어 정보를 다시 찾을 수 없습니다.\n" + loginNamePrompt), nil
+		return loginCommandWithEcho("플레이어 정보를 다시 찾을 수 없습니다.\n"+loginNamePrompt, session.EchoOn), nil
 	}
 
-	key := loginAttemptKey{remoteHost: login.remoteHost, target: strings.ToLower(string(player.ID))}
+	targetKey := strings.ToLower(string(player.ID))
+	key := loginAttemptKey{remoteHost: login.remoteHost, target: targetKey}
 	if verified {
 		// S3: 중복 로그인 확인 - 기존 세션 종료가 실패하면 동시 접속 허용 금지
 		if err := m.disconnectDuplicateSession(player.ID); err != nil {
 			delete(m.sessions, id)
 			return game.UnauthenticatedLineResult{
-				Command: session.Command{Write: "\n기존 접속을 종료할 수 없습니다. 잠시 후 다시 시도해 주세요.\n\n", Close: true},
+				Command: session.Command{Write: "\n기존 접속을 종료할 수 없습니다. 잠시 후 다시 시도해 주세요.\n\n", Close: true, Echo: session.EchoOn},
 			}, nil
 		}
 
@@ -398,17 +544,19 @@ func (m *serverLoginManager) handlePasswordAfterVerify(id session.ID, login serv
 		if key.remoteHost != "" {
 			delete(m.ipFailures, key)
 		}
+		delete(m.accountFailures, targetKey)
 
-		// C2: bcrypt가 아니면(DES이면) re-hash 후 저장
+		// C2 & #16/#22: bcrypt가 아니면(DES이면) re-hash 후 저장 + 마이그레이션 감사 로그
 		if rehashed {
 			_, _ = m.world.SetCreatureProperty(player.CreatureID, "legacyPasswordHash", newHash)
 			_ = m.world.SavePlayer(player.ID)
+			slog.Info("[AUTH] migrated legacy DES password hash to bcrypt on login", "player", player.ID)
 		}
 
 		return m.loginSuccessResult(player, login.remoteHost)
 	}
 
-	// C5: 로그인 실패 추적
+	// C5 & #23: IP+계정 및 순수 계정 단위 로그인 실패 추적
 	metrics.LoginFailures.Inc()
 	m.recordFailureLocked(key)
 
@@ -416,11 +564,11 @@ func (m *serverLoginManager) handlePasswordAfterVerify(id session.ID, login serv
 	if strings.TrimSpace(line) == "" || login.failures >= 3 {
 		delete(m.sessions, id)
 		return game.UnauthenticatedLineResult{
-			Command: session.Command{Write: "\n암호가 틀립니다. 접속을 끊습니다.\n\n", Close: true},
+			Command: session.Command{Write: "\n암호가 틀립니다. 접속을 끊습니다.\n\n", Close: true, Echo: session.EchoOn},
 		}, nil
 	}
 	m.sessions[id] = login
-	return loginCommand("\n암호가 틀립니다. 다시 입력하십시요.\n암호를 다시 입력하세요: "), nil
+	return loginCommandWithEcho("\n암호가 틀립니다. 다시 입력하십시요.\n암호를 다시 입력하세요: ", session.EchoOff), nil
 }
 
 func (m *serverLoginManager) disconnectDuplicateSession(playerID model.PlayerID) error {
@@ -557,7 +705,7 @@ func (m *serverLoginManager) handleCreateRace(id session.ID, login serverLoginSt
 	legacyApplyCreateRaceBonus(&login.create)
 	login.step = serverLoginCreatePassword
 	m.sessions[id] = login
-	return loginCommand("\n새 암호를 넣으십시요(3자이상 14자이하): "), nil
+	return loginCommandWithEcho("\n새 암호를 넣으십시요(3자이상 14자이하): ", session.EchoOff), nil
 }
 
 func (m *serverLoginManager) handleCreatePassword(id session.ID, login serverLoginState, line string) (game.UnauthenticatedLineResult, error) {
@@ -609,6 +757,10 @@ func loginCommand(write string) game.UnauthenticatedLineResult {
 	return game.UnauthenticatedLineResult{Command: session.Command{Write: write}}
 }
 
+func loginCommandWithEcho(write string, echo session.EchoMode) game.UnauthenticatedLineResult {
+	return game.UnauthenticatedLineResult{Command: session.Command{Write: write, Echo: echo}}
+}
+
 func legacyCreatePasswordByteLen(password string) int {
 	encoded, err := legacykr.EncodeEUCKR(password)
 	if err != nil {
@@ -647,7 +799,7 @@ func (m *serverLoginManager) loginSuccessResultWithExtra(player model.Player, re
 	}
 	result := game.UnauthenticatedLineResult{
 		ActorID: string(player.ID),
-		Command: session.Command{Write: ctx.OutputString()},
+		Command: session.Command{Write: ctx.OutputString(), Echo: session.EchoOn},
 	}
 	if status == enginecmd.StatusDoPrompt && pending != nil {
 		result.Pending = pending

@@ -26,6 +26,7 @@ import (
 	enginecmd "github.com/0xc0de1ab/muhan/internal/engine/command"
 	"github.com/0xc0de1ab/muhan/internal/engine/command/table"
 	"github.com/0xc0de1ab/muhan/internal/engine/game"
+	"github.com/0xc0de1ab/muhan/internal/persist/legacycrypt"
 	"github.com/0xc0de1ab/muhan/internal/session"
 	"github.com/0xc0de1ab/muhan/internal/world/load"
 	"github.com/0xc0de1ab/muhan/internal/world/model"
@@ -196,7 +197,31 @@ func runServer(cfg config, stdout io.Writer, metricsServer *http.Server) error {
 	} else {
 		fmt.Fprintln(stdout, "login: enabled")
 	}
-	return serve(serverCtx, listener, inputs, cfg.actor, cfg.ansi, flushAll)
+	auditLegacyDESAccounts(inputs, cfg.disableLegacyDES)
+	return serve(serverCtx, listener, inputs, cfg.actor, cfg.ansi, cfg.disableLegacyDES, flushAll)
+}
+
+func auditLegacyDESAccounts(inputs runtimeInputs, disableLegacyDES bool) {
+	if inputs.world == nil || inputs.summary.World == nil {
+		return
+	}
+	legacyCount := 0
+	for pid := range inputs.summary.World.Players {
+		player, ok := inputs.world.Player(pid)
+		if !ok {
+			continue
+		}
+		hash := legacyPasswordHash(inputs.world, player)
+		if hash != "" && !legacycrypt.IsBcryptHash(hash) {
+			legacyCount++
+		}
+	}
+	if legacyCount > 0 {
+		slog.Warn("[AUTH] legacy DES password hashes remain; accounts auto-migrate to bcrypt on login",
+			"legacy_des_accounts", legacyCount,
+			"disable_legacy_des", disableLegacyDES,
+		)
+	}
 }
 
 func migrateSidecarsForStartup(root string, stdout io.Writer) error {
@@ -417,9 +442,13 @@ func registryWithRoomExitCommands(registry commandspec.Registry, world *load.Wor
 	return commandspec.NewRegistry(specs)
 }
 
-func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, actorID string, ansi bool, flushAll func(string)) error {
+func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, actorID string, ansi bool, disableLegacyDES bool, flushAll func(string)) error {
 	events := make(chan session.Event, 64)
 	login := newServerLoginManager(inputs.world, inputs.summary.Root)
+	login.disableLegacyDES = disableLegacyDES
+
+	var activeSessionsMu sync.RWMutex
+	activeSessions := map[session.ID]*session.Session{}
 	options := []game.Option{
 		game.WithPrompt(func(session.ID, *enginecmd.Context, enginecmd.Status) string {
 			return "> "
@@ -435,6 +464,22 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 		}),
 		game.WithRoomBroadcastWorld(inputs.world),
 		game.WithWorld(inputs.world),
+		game.WithSessionForceCloseHandler(func(id session.ID) {
+			activeSessionsMu.RLock()
+			s := activeSessions[id]
+			activeSessionsMu.RUnlock()
+			if s != nil {
+				s.Close()
+			}
+		}),
+		game.WithSessionAuthenticateHandler(func(id session.ID) {
+			activeSessionsMu.RLock()
+			s := activeSessions[id]
+			activeSessionsMu.RUnlock()
+			if s != nil {
+				s.SetReadTimeout(session.DefaultAuthReadTimeout)
+			}
+		}),
 	}
 	// F: Always surface world (and optional ANSI) into command ctx values.
 	// This activates the savegame handler's direct SavePlayer/SaveBank path
@@ -453,6 +498,7 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 		options = append(options,
 			game.WithUnauthenticatedLineHandler(login.handleLineDeferred),
 			game.WithSessionCloseHandler(login.RemoveSession),
+			game.WithPreAuthTimeout(int64(session.DefaultPreAuthReadTimeout/time.Second)),
 		)
 	}
 	var loop *game.Loop
@@ -613,7 +659,15 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 			continue
 		}
 
-		s, err := session.New(id, conn, events, commands)
+		if tcpConn, ok := conn.(*net.TCPConn); ok {
+			_ = tcpConn.SetKeepAlive(true)
+			_ = tcpConn.SetKeepAlivePeriod(30 * time.Second)
+		}
+		readTimeout := session.DefaultAuthReadTimeout
+		if actorID == "" {
+			readTimeout = session.DefaultPreAuthReadTimeout
+		}
+		s, err := session.New(id, conn, events, commands, session.WithReadTimeout(readTimeout))
 		if err != nil {
 			loop.UnregisterSession(id)
 			_ = conn.Close()
@@ -627,12 +681,15 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 			slog.Warn(fmt.Sprintf("create session %s failed: %v", id, err))
 			continue
 		}
+		activeSessionsMu.Lock()
+		activeSessions[id] = s
+		activeSessionsMu.Unlock()
 
 		slog.Info(fmt.Sprintf("accepted: %s %s", id, conn.RemoteAddr()))
 		if actorID == "" {
 			if lockoutMode == state.LockoutPassword {
 				login.StartWithSitePassword(id, sitePassword, remoteIP)
-				commands <- session.Command{Write: "\nA password is required to play from that site.\nPlease enter site password: "}
+				commands <- session.Command{Write: "\nA password is required to play from that site.\nPlease enter site password: ", Echo: session.EchoOff}
 			} else {
 				login.Start(id, remoteIP)
 				commands <- session.Command{Write: loginNamePrompt}
@@ -643,6 +700,9 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 		connRemoteIP := remoteIP // capture for goroutine
 		go func() {
 			defer func() {
+				activeSessionsMu.Lock()
+				delete(activeSessions, id)
+				activeSessionsMu.Unlock()
 				login.RemoveSession(id)
 				// C3: 세션 종료 시 카운터 감소
 				atomic.AddInt64(&activeConns, -1)

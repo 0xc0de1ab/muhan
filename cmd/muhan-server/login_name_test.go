@@ -43,10 +43,10 @@ func newLoginNameTestWorld(t *testing.T, playerID model.PlayerID, displayName st
 	return state.NewWorld(loaded)
 }
 
-// TestLoginExistingPlayerRejectsPathUnsafeName closes gap #1: a stored player
-// whose name contains a path separator / traversal token must be refused at
-// login on the EXISTING-player branch (not just the create branch), so the name
-// never becomes a filename component on save or legacy paths.
+// TestLoginExistingPlayerRejectsPathUnsafeName verifies both anti-enumeration
+// (#15) and path-safety: at the name step a path-unsafe stored name gets the
+// same uniform password prompt as every other name, and at the password step
+// authentication is unconditionally denied so it can never reach a file sink.
 func TestLoginExistingPlayerRejectsPathUnsafeName(t *testing.T) {
 	for _, bad := range []string{"../evil", "a/b", "..", "evil\x00x"} {
 		t.Run(bad, func(t *testing.T) {
@@ -57,47 +57,160 @@ func TestLoginExistingPlayerRejectsPathUnsafeName(t *testing.T) {
 			if err != nil {
 				t.Fatalf("HandleLine(%q) error = %v", bad, err)
 			}
-			got := res.Command.Write
-			if strings.Contains(got, "암호를") {
-				t.Fatalf("HandleLine(%q) advanced to password prompt %q; want name rejection", bad, got)
+			if res.Command.Write != loginPasswordPrompt || res.Command.Echo != session.EchoOff {
+				t.Fatalf("HandleLine(%q) = %#v, want uniform password prompt with EchoOff", bad, res.Command)
 			}
-			if !strings.Contains(got, "이름") {
-				t.Fatalf("HandleLine(%q) write = %q; want a name rejection message", bad, got)
+			res2, err := mgr.HandleLine(context.Background(), session.ID("s1"), "anypass")
+			if err != nil {
+				t.Fatalf("HandleLine(password) error = %v", err)
+			}
+			if res2.ActorID != "" {
+				t.Fatalf("path-unsafe player %q unexpectedly authenticated", bad)
+			}
+			if !strings.Contains(res2.Command.Write, "암호가 틀립니다") {
+				t.Fatalf("password step write = %q, want uniform wrong-password response", res2.Command.Write)
 			}
 		})
 	}
 }
 
-// TestLoginExistingPlayerHangulNameAdvances confirms a valid Hangul existing
-// player is NOT wrongly rejected by the new check.
-func TestLoginExistingPlayerHangulNameAdvances(t *testing.T) {
-	world := newLoginNameTestWorld(t, model.PlayerID("무영문"), "무영문")
-	mgr := newServerLoginManager(world)
-	mgr.Start(session.ID("s1"))
-	res, err := mgr.HandleLine(context.Background(), session.ID("s1"), "무영문")
+// TestLoginNameStepUniformAntiEnumeration (#15) confirms that existing healthy
+// accounts, existing no-hash accounts, path-unsafe accounts, and nonexistent
+// names all yield the exact same response at the name step.
+func TestLoginNameStepUniformAntiEnumeration(t *testing.T) {
+	hash, err := legacycrypt.HashBcrypt("goodpass")
 	if err != nil {
-		t.Fatalf("HandleLine error = %v", err)
+		t.Fatal(err)
 	}
-	// No stored password hash -> "저장된 암호 정보를 찾을 수 없습니다", proving we
-	// passed the name check and reached the password-hash branch.
-	if want := "저장된 암호 정보를 찾을 수 없습니다"; !strings.Contains(res.Command.Write, want) {
-		t.Fatalf("HandleLine(valid) write = %q; want %q", res.Command.Write, want)
+	loaded := worldload.NewWorld()
+	_ = loaded.AddRoom(model.Room{ID: "room:plaza", DisplayName: "광장"})
+	_ = loaded.AddPlayer(model.Player{ID: "무영문", DisplayName: "무영문", CreatureID: "c:1", RoomID: "room:plaza"})
+	_ = loaded.AddCreature(model.Creature{
+		ID: "c:1", Kind: model.CreatureKindPlayer, DisplayName: "무영문",
+		PlayerID: "무영문", RoomID: "room:plaza", Properties: map[string]string{"legacyPasswordHash": hash},
+	})
+	_ = loaded.AddPlayer(model.Player{ID: "해시없음", DisplayName: "해시없음", CreatureID: "c:2", RoomID: "room:plaza"})
+	_ = loaded.AddCreature(model.Creature{
+		ID: "c:2", Kind: model.CreatureKindPlayer, DisplayName: "해시없음",
+		PlayerID: "해시없음", RoomID: "room:plaza",
+	})
+	world := state.NewWorld(loaded)
+	defer world.Close()
+
+	mgr := newServerLoginManager(world)
+	for i, name := range []string{"무영문", "해시없음", "없는캐릭터", "player:alice"} {
+		sid := session.ID(string(rune('a' + i)))
+		mgr.Start(sid, "198.51.100.10")
+		res, err := mgr.HandleLine(context.Background(), sid, name)
+		if err != nil {
+			t.Fatalf("HandleLine(%q) error = %v", name, err)
+		}
+		if res.Command.Write != loginPasswordPrompt || res.Command.Echo != session.EchoOff {
+			t.Fatalf("HandleLine(%q) = %#v, want uniform password prompt with EchoOff", name, res.Command)
+		}
+	}
+
+	// Nonexistent candidate reveals creation confirm only after password step (with EchoOn).
+	resCreate, err := mgr.HandleLine(context.Background(), "c", "throwaway")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(resCreate.Command.Write, "하시겠습니까") || resCreate.Command.Echo != session.EchoOn {
+		t.Fatalf("creation candidate after password = %#v, want creation confirm with EchoOn", resCreate.Command)
 	}
 }
 
-// TestLoginExistingPlayerASCIINameAdvances confirms an ASCII path-safe existing
-// name (the test-fixture convention) is NOT rejected: the gate is path-safety,
-// not the Hangul game policy.
-func TestLoginExistingPlayerASCIINameAdvances(t *testing.T) {
-	world := newLoginNameTestWorld(t, model.PlayerID("player:alice"), "player:alice")
-	mgr := newServerLoginManager(world)
-	mgr.Start(session.ID("s1"))
-	res, err := mgr.HandleLine(context.Background(), session.ID("s1"), "player:alice")
+// TestLoginDistributedIPAccountLockout (#23) verifies that failed password
+// attempts spread across distinct source IPs still lock the targeted account.
+func TestLoginDistributedIPAccountLockout(t *testing.T) {
+	hash, err := legacycrypt.HashBcrypt("secret")
 	if err != nil {
-		t.Fatalf("HandleLine error = %v", err)
+		t.Fatal(err)
 	}
-	if strings.Contains(res.Command.Write, "접속할 수 없습니다") {
-		t.Fatalf("ASCII path-safe name wrongly rejected: %q", res.Command.Write)
+	loaded := worldload.NewWorld()
+	_ = loaded.AddRoom(model.Room{ID: "room:plaza", DisplayName: "광장"})
+	_ = loaded.AddPlayer(model.Player{ID: "player:target", DisplayName: "target", CreatureID: "c:t", RoomID: "room:plaza"})
+	_ = loaded.AddCreature(model.Creature{
+		ID: "c:t", Kind: model.CreatureKindPlayer, DisplayName: "target",
+		PlayerID: "player:target", RoomID: "room:plaza", Properties: map[string]string{"legacyPasswordHash": hash},
+	})
+	world := state.NewWorld(loaded)
+	defer world.Close()
+
+	mgr := newServerLoginManager(world)
+	for i := 0; i < maxAccountLoginFailures; i++ {
+		sid := session.ID("dist-" + string(rune('a'+i)))
+		ip := "198.51.100." + string(rune('1'+i))
+		mgr.Start(sid, ip)
+		if _, err := mgr.HandleLine(context.Background(), sid, "player:target"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mgr.HandleLine(context.Background(), sid, "wrong"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Next attempt from yet another brand-new IP must be rejected by account lockout.
+	mgr.Start("dist-blocked", "203.0.113.77")
+	if _, err := mgr.HandleLine(context.Background(), "dist-blocked", "player:target"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := mgr.HandleLine(context.Background(), "dist-blocked", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Command.Close || !strings.Contains(res.Command.Write, "로그인 시도가 너무 많습니다") {
+		t.Fatalf("expected distributed-IP account lockout, got %#v", res.Command)
+	}
+}
+
+// TestLoginDisableLegacyDESMode (#16/#22) verifies that bcrypt-only mode
+// rejects legacy DES hashes while still authenticating bcrypt accounts.
+func TestLoginDisableLegacyDESMode(t *testing.T) {
+	desHash, err := legacycrypt.Hash("1234")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bcryptHash, err := legacycrypt.HashBcrypt("1234")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded := worldload.NewWorld()
+	_ = loaded.AddRoom(model.Room{ID: "room:plaza", DisplayName: "광장"})
+	_ = loaded.AddPlayer(model.Player{ID: "player:des", DisplayName: "des", CreatureID: "c:des", RoomID: "room:plaza"})
+	_ = loaded.AddCreature(model.Creature{
+		ID: "c:des", Kind: model.CreatureKindPlayer, DisplayName: "des",
+		PlayerID: "player:des", RoomID: "room:plaza", Properties: map[string]string{"legacyPasswordHash": desHash},
+	})
+	_ = loaded.AddPlayer(model.Player{ID: "player:bc", DisplayName: "bc", CreatureID: "c:bc", RoomID: "room:plaza"})
+	_ = loaded.AddCreature(model.Creature{
+		ID: "c:bc", Kind: model.CreatureKindPlayer, DisplayName: "bc",
+		PlayerID: "player:bc", RoomID: "room:plaza", Properties: map[string]string{"legacyPasswordHash": bcryptHash},
+	})
+	world := state.NewWorld(loaded)
+	defer world.Close()
+
+	mgr := newServerLoginManager(world)
+	mgr.disableLegacyDES = true
+
+	mgr.Start("s-des", "127.0.0.1")
+	_, _ = mgr.HandleLine(context.Background(), "s-des", "player:des")
+	resDES, err := mgr.HandleLine(context.Background(), "s-des", "1234")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resDES.ActorID != "" {
+		t.Fatalf("DES account authenticated despite disableLegacyDES=true")
+	}
+
+	mgr.Start("s-bc", "127.0.0.1")
+	_, _ = mgr.HandleLine(context.Background(), "s-bc", "player:bc")
+	resBC, err := mgr.HandleLine(context.Background(), "s-bc", "1234")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resBC.ActorID != "player:bc" {
+		t.Fatalf("bcrypt account failed under disableLegacyDES=true: %#v", resBC)
 	}
 }
 

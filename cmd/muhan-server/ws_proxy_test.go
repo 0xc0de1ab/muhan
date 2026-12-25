@@ -1,0 +1,104 @@
+package main
+
+import (
+	"bytes"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"golang.org/x/net/websocket"
+)
+
+func TestExtractWSClientIPTrustsConfiguredDockerProxyCIDRs(t *testing.T) {
+	trusted := parseTrustedProxyCIDRs("172.16.0.0/12,10.0.0.0/8")
+
+	// Request arriving from Docker Nginx container IP should honor X-Forwarded-For (#14).
+	reqDocker := &http.Request{
+		RemoteAddr: "172.18.0.3:54321",
+		Header: http.Header{
+			"X-Forwarded-For": []string{"198.51.100.44, 172.18.0.2"},
+		},
+	}
+	if got := extractWSClientIPWithTrusted(reqDocker, trusted); got != "198.51.100.44" {
+		t.Fatalf("extractWSClientIPWithTrusted(docker) = %q, want 198.51.100.44", got)
+	}
+
+	// Untrusted public peer cannot spoof X-Forwarded-For.
+	reqPublic := &http.Request{
+		RemoteAddr: "203.0.113.9:54321",
+		Header: http.Header{
+			"X-Forwarded-For": []string{"1.2.3.4"},
+			"X-Real-Ip":       []string{"5.6.7.8"},
+		},
+	}
+	if got := extractWSClientIPWithTrusted(reqPublic, trusted); got != "203.0.113.9" {
+		t.Fatalf("extractWSClientIPWithTrusted(public) = %q, want 203.0.113.9", got)
+	}
+}
+
+func TestTelnetIACFilterStripsEchoNegotiationAcrossChunks(t *testing.T) {
+	var f telnetIACFilter
+	// Split IAC WILL ECHO (ff fb 01) across two reads, followed by normal UTF-8 and IAC WONT ECHO (ff fc 01).
+	chunk1 := append([]byte("암호: "), 0xff, 0xfb)
+	chunk2 := append([]byte{0x01}, append([]byte("완료\n"), 0xff, 0xfc, 0x01)...)
+
+	var out bytes.Buffer
+	out.Write(f.filter(chunk1))
+	out.Write(f.filter(chunk2))
+
+	if got := out.String(); got != "암호: 완료\n" {
+		t.Fatalf("filtered output = %q, want %q", got, "암호: 완료\n")
+	}
+}
+
+func TestWSProxyEnforcesMaxConcurrentConnections(t *testing.T) {
+	// Dummy TCP backend that holds accepted connections open until closed.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				buf := make([]byte, 64)
+				for {
+					if _, err := conn.Read(buf); err != nil {
+						return
+					}
+				}
+			}(c)
+		}
+	}()
+
+	ts := httptest.NewServer(newWebSocketProxyHandler("127.0.0.1:0", ln.Addr().String(), 1))
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+	ws1, err := websocket.Dial(wsURL, "", "http://localhost")
+	if err != nil {
+		t.Fatalf("first WS dial failed: %v", err)
+	}
+	defer ws1.Close()
+
+	// Second concurrent connection must be rejected with HTTP 503 (#27).
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("second WS status = %d, want 503 Service Unavailable", resp.StatusCode)
+	}
+}

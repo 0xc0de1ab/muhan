@@ -313,6 +313,8 @@ func TestServerLoginCreatesNewPlayerLikeLegacyCreatePly(t *testing.T) {
 	login.Start("s-create")
 
 	handleServerTestLine(t, loop, "s-create", "새영웅")
+	assertServerCommandContains(t, commands, session.Command{}, "암호를 넣어 주십시요: ")
+	handleServerTestLine(t, loop, "s-create", "any")
 	assertServerCommandContains(t, commands, session.Command{}, "새영웅으로 하시겠습니까(예/아니오)? ")
 	handleServerTestLine(t, loop, "s-create", "예")
 	assertServerCommandContains(t, commands, session.Command{}, "[엔터]를 누르십시요.")

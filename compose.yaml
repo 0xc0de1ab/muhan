@@ -41,12 +41,14 @@ services:
     container_name: muhan-server
     restart: unless-stopped
     ports:
-      - "${MUHAN_TCP_PORT:-4000}:4000"      # TCP 게임 서버
-      - "${MUHAN_WS_PORT:-4041}:4041"       # WebSocket 프록시
+      - "${MUHAN_TCP_PORT:-4000}:4000"                              # TCP 게임 서버
+      - "${MUHAN_WS_BIND:-127.0.0.1}:${MUHAN_WS_PORT:-4041}:4041"   # WebSocket 프록시 (기본 로컬 전용, 외부 노출은 TLS Nginx /ws 권장 #26)
     volumes:
       - ${MUHAN_DATA_DIR:-.}:/data:rw       # 게임 데이터 마운트
     environment:
       - TZ=${TZ:-Asia/Seoul}
+      # Docker 내부 Nginx 프록시에서 전달하는 X-Forwarded-For / X-Real-IP 신뢰 대역 (#14)
+      - MUHAN_TRUSTED_PROXIES=${MUHAN_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
     healthcheck:
       test: ["CMD-SHELL", "nc -z localhost 4000 || exit 1"]
       interval: 10s
@@ -63,9 +65,12 @@ services:
     restart: unless-stopped
     ports:
       - "${MUHAN_WEBUI_PORT:-8080}:80"
+      # 운영 TLS 활성화 시 (#26): docker/nginx.conf의 HTTPS 블록 주석 해제 + 아래 포트/인증서 마운트 활성화
+      # - "${MUHAN_WEBUI_HTTPS_PORT:-443}:443"
     volumes:
       - ./webui/dist:/usr/share/nginx/html:ro
       - ./docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      # - ${MUHAN_TLS_CERT_DIR:-./docker/ssl}:/etc/nginx/ssl:ro
     depends_on:
       muhan:
         condition: service_healthy

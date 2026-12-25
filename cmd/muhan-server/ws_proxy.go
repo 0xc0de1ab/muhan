@@ -110,7 +110,56 @@ func resolveWSClientIP(remoteEndpoint string) (string, bool) {
 	}
 }
 
+const (
+	defaultMaxWSConns = 256
+	wsDialTimeout     = 5 * time.Second
+)
+
+func parseTrustedProxyCIDRs(raw string) []*net.IPNet {
+	var nets []*net.IPNet
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			if _, ipNet, err := net.ParseCIDR(entry); err == nil {
+				nets = append(nets, ipNet)
+			}
+			continue
+		}
+		if ip := net.ParseIP(strings.Trim(entry, "[]")); ip != nil {
+			bits := 128
+			if ip4 := ip.To4(); ip4 != nil {
+				ip = ip4
+				bits = 32
+			}
+			nets = append(nets, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+		}
+	}
+	return nets
+}
+
+func isTrustedProxyPeer(host string, peerIP net.IP, extraTrusted []*net.IPNet) bool {
+	if strings.EqualFold(host, "localhost") || (peerIP != nil && peerIP.IsLoopback()) {
+		return true
+	}
+	if peerIP == nil {
+		return false
+	}
+	for _, cidr := range extraTrusted {
+		if cidr.Contains(peerIP) {
+			return true
+		}
+	}
+	return false
+}
+
 func extractWSClientIP(r *http.Request) string {
+	return extractWSClientIPWithTrusted(r, parseTrustedProxyCIDRs(os.Getenv("MUHAN_TRUSTED_PROXIES")))
+}
+
+func extractWSClientIPWithTrusted(r *http.Request, extraTrusted []*net.IPNet) string {
 	if r == nil {
 		return ""
 	}
@@ -120,24 +169,24 @@ func extractWSClientIP(r *http.Request) string {
 	}
 	host = strings.Trim(host, "[]")
 	peerIP := net.ParseIP(host)
-	isTrustedProxy := strings.EqualFold(host, "localhost") || (peerIP != nil && peerIP.IsLoopback())
+	isTrustedProxy := isTrustedProxyPeer(host, peerIP, extraTrusted)
 	if isTrustedProxy {
 		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
 			parts := strings.Split(xff, ",")
-			var fallbackLoopback net.IP
+			var fallbackTrusted net.IP
 			for i := len(parts) - 1; i >= 0; i-- {
 				cand := strings.Trim(strings.TrimSpace(parts[i]), "[]")
 				if ip := net.ParseIP(cand); ip != nil {
-					if !ip.IsLoopback() {
+					if !isTrustedProxyPeer(cand, ip, extraTrusted) {
 						return ip.String()
 					}
-					if fallbackLoopback == nil {
-						fallbackLoopback = ip
+					if fallbackTrusted == nil {
+						fallbackTrusted = ip
 					}
 				}
 			}
-			if fallbackLoopback != nil {
-				return fallbackLoopback.String()
+			if fallbackTrusted != nil {
+				return fallbackTrusted.String()
 			}
 		}
 		if xri := strings.Trim(strings.TrimSpace(r.Header.Get("X-Real-IP")), "[]"); xri != "" {
@@ -152,11 +201,68 @@ func extractWSClientIP(r *http.Request) string {
 	return host
 }
 
-func startWebSocketProxy(wsListen string, tcpAddr string, stdout io.Writer) *http.Server {
-	fmt.Fprintf(stdout, "websocket proxy listening: ws://%s -> tcp://%s\n", wsListen, tcpAddr)
+// telnetIACFilter strips Telnet IAC control sequences (such as RFC 857 ECHO
+// negotiation 0xff 0xfb/0xfc 0x01) from the TCP->WebSocket stream so browser
+// WebUI terminals never display raw control bytes (#24).
+type telnetIACFilter struct {
+	state uint8 // 0=normal, 1=saw IAC, 2=expect option byte after WILL/WONT/DO/DONT
+}
 
-	// C4: 허용된 Origin 목록 구성
+func (f *telnetIACFilter) filter(src []byte) []byte {
+	out := make([]byte, 0, len(src))
+	for _, b := range src {
+		switch f.state {
+		case 0:
+			if b == 0xff {
+				f.state = 1
+			} else {
+				out = append(out, b)
+			}
+		case 1:
+			switch b {
+			case 0xff:
+				out = append(out, 0xff)
+				f.state = 0
+			case 0xfb, 0xfc, 0xfd, 0xfe: // WILL, WONT, DO, DONT -> 1 option byte follows
+				f.state = 2
+			default:
+				f.state = 0
+			}
+		case 2:
+			f.state = 0
+		}
+	}
+	return out
+}
+
+func copyTCPToWSStripIAC(ws io.Writer, tcp io.Reader) error {
+	buf := make([]byte, 4096)
+	var filter telnetIACFilter
+	for {
+		n, err := tcp.Read(buf)
+		if n > 0 {
+			cleaned := filter.filter(buf[:n])
+			if len(cleaned) > 0 {
+				if _, werr := ws.Write(cleaned); werr != nil {
+					return werr
+				}
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+func newWebSocketProxyHandler(wsListen string, tcpAddr string, maxConns int) http.Handler {
 	allowedOrigins := wsAllowedOrigins(wsListen)
+	if maxConns <= 0 {
+		maxConns = defaultMaxWSConns
+	}
+	connSem := make(chan struct{}, maxConns)
 
 	wsHandler := websocket.Handler(func(ws *websocket.Conn) {
 		defer ws.Close()
@@ -164,7 +270,7 @@ func startWebSocketProxy(wsListen string, tcpAddr string, stdout io.Writer) *htt
 		wsClientIPMu.Lock()
 		wsPendingDials++
 		wsClientIPMu.Unlock()
-		tcpConn, err := net.Dial("tcp", tcpAddr)
+		tcpConn, err := net.DialTimeout("tcp", tcpAddr, wsDialTimeout)
 		if err != nil {
 			wsClientIPMu.Lock()
 			wsPendingDials--
@@ -189,8 +295,7 @@ func startWebSocketProxy(wsListen string, tcpAddr string, stdout io.Writer) *htt
 
 		errCh := make(chan error, 2)
 		go func() {
-			_, err := io.Copy(ws, tcpConn)
-			errCh <- err
+			errCh <- copyTCPToWSStripIAC(ws, tcpConn)
 		}()
 		go func() {
 			_, err := io.Copy(tcpConn, ws)
@@ -198,18 +303,36 @@ func startWebSocketProxy(wsListen string, tcpAddr string, stdout io.Writer) *htt
 		}()
 
 		<-errCh
+		// Tear down both sides so the second copy goroutine exits promptly (#27).
+		_ = tcpConn.Close()
+		_ = ws.Close()
+		<-errCh
 	})
 
-	// C4: Origin 검증 래퍼
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		if origin != "" && !wsOriginAllowed(origin, allowedOrigins) {
 			slog.Warn(fmt.Sprintf("WS Proxy rejected origin: %s", origin))
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
 		}
+		// #27: bound concurrent WebSocket proxy connections to prevent FD/goroutine DoS.
+		select {
+		case connSem <- struct{}{}:
+			defer func() { <-connSem }()
+		default:
+			slog.Warn(fmt.Sprintf("WS Proxy rejected: max connections (%d) reached from %s", maxConns, r.RemoteAddr))
+			http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		wsHandler.ServeHTTP(w, r)
 	})
+}
+
+func startWebSocketProxy(wsListen string, tcpAddr string, stdout io.Writer) *http.Server {
+	fmt.Fprintf(stdout, "websocket proxy listening: ws://%s -> tcp://%s\n", wsListen, tcpAddr)
+
+	handler := newWebSocketProxyHandler(wsListen, tcpAddr, defaultMaxWSConns)
 
 	httpServer := &http.Server{
 		Addr:              wsListen,
