@@ -16,9 +16,16 @@ import (
 )
 
 const (
-	DefaultReadBufferSize = 128
-	MaxInputLineBytes     = 4096
-	DefaultWriteTimeout   = 5 * time.Second
+	DefaultReadBufferSize     = 128
+	MaxInputLineBytes         = 4096
+	DefaultWriteTimeout       = 5 * time.Second
+	DefaultPreAuthReadTimeout = 60 * time.Second
+	DefaultAuthReadTimeout    = 10 * time.Minute
+)
+
+var (
+	telnetIACWillEcho = []byte{0xff, 0xfb, 0x01} // client suppresses local echo (#24)
+	telnetIACWontEcho = []byte{0xff, 0xfc, 0x01} // client resumes local echo (#24)
 )
 
 type Option func(*Session)
@@ -32,6 +39,17 @@ func WithReadBufferSize(size int) Option {
 func WithWriteTimeout(d time.Duration) Option {
 	return func(s *Session) {
 		s.writeTimeout = d
+	}
+}
+
+// WithReadTimeout sets the per-read idle deadline on conn.Read (#21 Slowloris).
+// Pass 0 to disable read deadlines (default for unit tests using net.Pipe).
+func WithReadTimeout(d time.Duration) Option {
+	return func(s *Session) {
+		if d < 0 {
+			d = 0
+		}
+		s.readTimeoutNanos.Store(int64(d))
 	}
 }
 
@@ -49,9 +67,10 @@ type Session struct {
 	events   chan<- Event
 	commands <-chan Command
 
-	readBufferSize int
-	writeTimeout   time.Duration
-	limiter        *rateLimiter
+	readBufferSize   int
+	writeTimeout     time.Duration
+	readTimeoutNanos atomic.Int64
+	limiter          *rateLimiter
 
 	mu           sync.Mutex
 	writeMu      sync.Mutex
@@ -105,6 +124,36 @@ func (s *Session) ID() ID {
 		return ""
 	}
 	return s.id
+}
+
+// SetReadTimeout updates the per-read deadline dynamically (e.g. raising it
+// from DefaultPreAuthReadTimeout to DefaultAuthReadTimeout once authenticated).
+func (s *Session) SetReadTimeout(d time.Duration) {
+	if s == nil {
+		return
+	}
+	if d < 0 {
+		d = 0
+	}
+	s.readTimeoutNanos.Store(int64(d))
+	if !s.closed.Load() {
+		if d > 0 {
+			_ = s.conn.SetReadDeadline(time.Now().Add(d))
+		} else {
+			_ = s.conn.SetReadDeadline(time.Time{})
+		}
+	}
+}
+
+// Close immediately tears down the underlying connection and session state.
+// Safe to call concurrently from the game loop when a stalled session must be
+// closed under backpressure (#13).
+func (s *Session) Close() {
+	if s == nil {
+		return
+	}
+	s.closeState()
+	s.closeConn()
 }
 
 func (s *Session) Run(ctx context.Context) error {
@@ -162,6 +211,9 @@ func (s *Session) Run(ctx context.Context) error {
 func (s *Session) readLoop(ctx context.Context) error {
 	buf := make([]byte, s.readBufferSize)
 	for {
+		if d := time.Duration(s.readTimeoutNanos.Load()); d > 0 {
+			_ = s.conn.SetReadDeadline(time.Now().Add(d))
+		}
 		n, err := s.conn.Read(buf)
 		if n > 0 {
 			lines := s.feedInput(buf[:n])
@@ -249,6 +301,12 @@ func (s *Session) applyCommand(ctx context.Context, cmd Command) error {
 		s.state.Close()
 	}
 	s.mu.Unlock()
+
+	if cmd.Echo == EchoOn {
+		out = append(append([]byte(nil), telnetIACWontEcho...), out...)
+	} else if cmd.Echo == EchoOff {
+		out = append(out, telnetIACWillEcho...)
+	}
 
 	if len(out) > 0 {
 		if err := s.writeConn(out); err != nil {

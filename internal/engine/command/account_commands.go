@@ -96,8 +96,10 @@ func NewPasswdHandler(world PasswordWorld, options ...PasswdOption) Handler {
 			creature: creature,
 			hash:     hash,
 		}
+		SetEchoOff(ctx)
 		ctx.WriteString("현재 암호를 입력하십시요: ")
 		if !SetPendingLineHandler(ctx, state.currentPassword) {
+			SetEchoOn(ctx)
 			return StatusDefault, fmt.Errorf("암호 변경 상태를 시작할 수 없습니다")
 		}
 		return StatusDoPrompt, nil
@@ -119,13 +121,16 @@ func (s *passwdState) currentPassword(ctx *Context, line string) (Status, error)
 		return func(ctx *Context) (Status, error) {
 			if !verified {
 				ClearPendingLineHandler(ctx)
+				SetEchoOn(ctx)
 				ctx.WriteString("암호가 틀렸습니다.\n")
 				ctx.WriteString("암호가 변경되지 않았습니다.\n")
 				return StatusDefault, nil
 			}
 			accountStoreRehash(s.world, s.sink, s.creature.ID, s.playerID, rehash)
+			SetEchoOff(ctx)
 			ctx.WriteString("\n새 암호를 입력하십시요: ")
 			if !SetPendingLineHandler(ctx, s.newPasswordLine) {
+				SetEchoOn(ctx)
 				return StatusDefault, fmt.Errorf("암호 변경 상태를 계속할 수 없습니다")
 			}
 			return StatusDoPrompt, nil
@@ -138,19 +143,23 @@ func (s *passwdState) newPasswordLine(ctx *Context, line string) (Status, error)
 	switch {
 	case passwordLen < 3:
 		ClearPendingLineHandler(ctx)
+		SetEchoOn(ctx)
 		ctx.WriteString("암호가 너무 짧습니다.\n")
 		ctx.WriteString("암호가 변경되지 않았습니다.\n")
 		return StatusDefault, nil
 	case passwordLen > 14:
 		ClearPendingLineHandler(ctx)
+		SetEchoOn(ctx)
 		ctx.WriteString("암호가 너무 깁니다.\n")
 		ctx.WriteString("암호가 변경되지 않았습니다..\n")
 		return StatusDefault, nil
 	}
 
 	s.newPassword = line
+	SetEchoOff(ctx)
 	ctx.WriteString("\n새 암호를 다시 넣으십시요: ")
 	if !SetPendingLineHandler(ctx, s.confirmPasswordLine) {
+		SetEchoOn(ctx)
 		return StatusDefault, fmt.Errorf("암호 변경 상태를 계속할 수 없습니다")
 	}
 	return StatusDoPrompt, nil
@@ -158,6 +167,7 @@ func (s *passwdState) newPasswordLine(ctx *Context, line string) (Status, error)
 
 func (s *passwdState) confirmPasswordLine(ctx *Context, line string) (Status, error) {
 	ClearPendingLineHandler(ctx)
+	SetEchoOn(ctx)
 	if s.newPassword != line {
 		ctx.WriteString("암호가 서로 틀립니다.\n")
 		ctx.WriteString("암호가 변경되지 않았습니다.\n")
@@ -167,6 +177,7 @@ func (s *passwdState) confirmPasswordLine(ctx *Context, line string) (Status, er
 	return DeferWork(ctx, func() DeferredCompletion {
 		hash, err := legacycrypt.HashBcrypt(line)
 		return func(ctx *Context) (Status, error) {
+			SetEchoOn(ctx)
 			if err != nil {
 				ctx.WriteString("암호 변경 기능을 사용할 수 없습니다.\n")
 				ctx.WriteString("암호가 변경되지 않았습니다.\n")
@@ -584,9 +595,11 @@ func NewPlySuicideHandler(world AccountWorld, options ...SuicideOption) Handler 
 		if pw, ok := world.(PasswordWorld); ok {
 			state.world = pw
 		}
+		SetEchoOff(ctx)
 		ctx.WriteString("당신에 관한 데이터를 완전히 삭제합니다.\n")
 		ctx.WriteString("당신의 현재 암호를 넣어주십시요 : ")
 		if !SetPendingLineHandler(ctx, state.passwordLine) {
+			SetEchoOn(ctx)
 			return StatusDefault, fmt.Errorf("자살 확인 상태를 시작할 수 없습니다")
 		}
 		return StatusDoPrompt, nil
@@ -606,6 +619,7 @@ func (s *suicideState) passwordLine(ctx *Context, line string) (Status, error) {
 	return DeferWork(ctx, func() DeferredCompletion {
 		verified, rehash := accountVerifyPassword(line, s.hash)
 		return func(ctx *Context) (Status, error) {
+			SetEchoOn(ctx)
 			if !verified {
 				ClearPendingLineHandler(ctx)
 				ctx.WriteString("암호가 틀립니다.\n삭제되지 않았습니다.")

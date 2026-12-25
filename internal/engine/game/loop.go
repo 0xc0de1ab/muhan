@@ -20,8 +20,9 @@ import (
 )
 
 var (
-	ErrSessionNotFound = errors.New("game: session not found")
-	ErrSessionExists   = errors.New("game: session already registered")
+	ErrSessionNotFound     = errors.New("game: session not found")
+	ErrSessionExists       = errors.New("game: session already registered")
+	ErrSessionBackpressure = errors.New("game: session command channel full")
 )
 
 // periodicFlushInterval is how often (in seconds) TickAt persists dirty state.
@@ -95,8 +96,12 @@ type Loop struct {
 	activeEffects map[model.CreatureID]map[string]int64
 	// deferredLines has a key for each session whose deferred work is still
 	// running; the value holds the lines that session sent in the meantime.
-	deferredLines map[session.ID][]string
-	onClose       func(session.ID)
+	deferredLines  map[session.ID][]string
+	registeredAt   map[session.ID]int64
+	preAuthTimeout int64
+	onClose        func(session.ID)
+	onForceClose   func(session.ID)
+	onAuthenticate func(session.ID)
 }
 
 type binding struct {
@@ -113,6 +118,7 @@ func NewLoop(dispatcher enginecmd.Dispatcher, opts ...Option) *Loop {
 		lastCommand:   map[session.ID]string{},
 		activeEffects: map[model.CreatureID]map[string]int64{},
 		deferredLines: map[session.ID][]string{},
+		registeredAt:  map[session.ID]int64{},
 		deferredDone:  make(chan deferredCompletion),
 		formatErr: func(err error) string {
 			if err == nil {
@@ -159,6 +165,36 @@ func WithUnauthenticatedLineHandler(handler UnauthenticatedLineHandler) Option {
 func WithSessionCloseHandler(handler func(session.ID)) Option {
 	return func(l *Loop) {
 		l.onClose = handler
+	}
+}
+
+// WithSessionForceCloseHandler registers a non-blocking callback invoked when
+// a Close command cannot be queued because the session is stalled (#13), so
+// the server can tear down the underlying TCP socket immediately without
+// blocking the game loop.
+func WithSessionForceCloseHandler(handler func(session.ID)) Option {
+	return func(l *Loop) {
+		l.onForceClose = handler
+	}
+}
+
+// WithSessionAuthenticateHandler registers a callback invoked when an
+// unauthenticated session binds to an authenticated actor (e.g. to raise its
+// read timeout from pre-auth to authenticated, #21).
+func WithSessionAuthenticateHandler(handler func(session.ID)) Option {
+	return func(l *Loop) {
+		l.onAuthenticate = handler
+	}
+}
+
+// WithPreAuthTimeout disconnects unauthenticated sessions that remain at login
+// longer than seconds (#21 Slowloris). Zero disables the timeout.
+func WithPreAuthTimeout(seconds int64) Option {
+	return func(l *Loop) {
+		if seconds < 0 {
+			seconds = 0
+		}
+		l.preAuthTimeout = seconds
 	}
 }
 
@@ -263,7 +299,11 @@ func (l *Loop) RegisterSession(id session.ID, commands chan<- session.Command, a
 		return fmt.Errorf("%w %q", ErrSessionExists, id)
 	}
 	l.sessions[id] = binding{commands: commands, actorID: actorID}
-	l.lastInputTime[id] = time.Now().Unix()
+	now := time.Now().Unix()
+	l.lastInputTime[id] = now
+	if actorID == "" {
+		l.registeredAt[id] = now
+	}
 	metrics.ActiveSessions.Inc()
 	return nil
 }
@@ -273,13 +313,22 @@ func (l *Loop) BindActor(id session.ID, actorID string) error {
 		return errors.New("game: nil loop")
 	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	b, ok := l.sessions[id]
 	if !ok {
+		l.mu.Unlock()
 		return fmt.Errorf("%w %q", ErrSessionNotFound, id)
 	}
+	wasUnauth := b.actorID == ""
 	b.actorID = actorID
 	l.sessions[id] = b
+	if actorID != "" {
+		delete(l.registeredAt, id)
+	}
+	onAuth := l.onAuthenticate
+	l.mu.Unlock()
+	if wasUnauth && actorID != "" && onAuth != nil {
+		onAuth(id)
+	}
 	return nil
 }
 
@@ -298,6 +347,7 @@ func (l *Loop) UnregisterSession(id session.ID) {
 	delete(l.lastInputTime, id)
 	delete(l.lastCommand, id)
 	delete(l.deferredLines, id)
+	delete(l.registeredAt, id)
 	stillActive := false
 	if b.actorID != "" {
 		for _, other := range l.sessions {
@@ -392,6 +442,34 @@ func (l *Loop) TickAt(t int64) {
 		}
 		if t-l.lastFlush >= periodicFlushInterval && l.world.QueueFlushDirty() {
 			l.lastFlush = t
+		}
+	}
+
+	// #21 Slowloris protection: drop unauthenticated sessions that exceed the
+	// login handshake deadline even if they trickle partial bytes.
+	if l.preAuthTimeout > 0 {
+		type expiredTarget struct {
+			id       session.ID
+			commands chan<- session.Command
+		}
+		var expired []expiredTarget
+		l.mu.RLock()
+		for id, b := range l.sessions {
+			if b.actorID != "" {
+				continue
+			}
+			if regAt, ok := l.registeredAt[id]; ok && t-regAt >= l.preAuthTimeout {
+				expired = append(expired, expiredTarget{id: id, commands: b.commands})
+			}
+		}
+		l.mu.RUnlock()
+		for _, target := range expired {
+			slog.Warn("[LOOP] WARN disconnecting pre-auth idle session", "session", target.id)
+			_ = l.deliverCommand(context.Background(), target.id, target.commands, session.Command{
+				Write: "\r\n로그인 시간이 초과되어 접속을 종료합니다.\r\n",
+				Close: true,
+				Echo:  session.EchoOn,
+			})
 		}
 	}
 
@@ -520,7 +598,11 @@ func (l *Loop) applyUnauthenticatedResult(ctx context.Context, id session.ID, b 
 	if isNoopCommand(cmd) {
 		return nil
 	}
-	return sendCommand(ctx, b.commands, cmd)
+	if err := l.deliverCommand(ctx, id, b.commands, cmd); errors.Is(err, ErrSessionBackpressure) {
+		return nil
+	} else {
+		return err
+	}
 }
 
 // startDeferred runs work off the loop goroutine and hands the finish function
@@ -731,6 +813,7 @@ func (l *Loop) sendCommandResult(ctx context.Context, id session.ID, commands ch
 	cmd := session.Command{
 		Write: out,
 		Close: status == enginecmd.StatusDisconnect,
+		Echo:  commandContextEchoMode(commandCtx),
 	}
 	if l.prompt != nil && l.promptFor != nil && l.promptFor(status, err) {
 		cmd.Prompt = l.prompt(id, commandCtx, status)
@@ -738,7 +821,11 @@ func (l *Loop) sendCommandResult(ctx context.Context, id session.ID, commands ch
 	if isNoopCommand(cmd) {
 		return nil
 	}
-	return sendCommand(ctx, commands, cmd)
+	if err := l.deliverCommand(ctx, id, commands, cmd); errors.Is(err, ErrSessionBackpressure) {
+		return nil
+	} else {
+		return err
+	}
 }
 
 func (l *Loop) setPendingLineHandler(id session.ID, handler enginecmd.PendingLineHandler) {
@@ -770,7 +857,35 @@ func (l *Loop) HasPendingLineHandler(id session.ID) bool {
 }
 
 func isNoopCommand(cmd session.Command) bool {
-	return cmd.Write == "" && cmd.Prompt == "" && !cmd.Close && cmd.SetCallback == nil
+	return cmd.Write == "" && cmd.Prompt == "" && !cmd.Close && cmd.SetCallback == nil && cmd.Echo == session.EchoUnchanged
+}
+
+// deliverCommand attempts a strictly non-blocking send to a session's command
+// channel (#13). If the channel is full (slow/stuck reader), it never stalls
+// the game loop: for Close commands it immediately invokes onForceClose and
+// unregisters the session so disconnect signals are never lost.
+func (l *Loop) deliverCommand(ctx context.Context, id session.ID, commands chan<- session.Command, cmd session.Command) error {
+	err := sendCommand(ctx, commands, cmd)
+	if errors.Is(err, ErrSessionBackpressure) {
+		slog.Warn("[LOOP] WARN dropping command to stalled session channel", "session", id, "close", cmd.Close)
+		if cmd.Close {
+			l.forceCloseSession(id)
+		}
+	}
+	return err
+}
+
+func (l *Loop) forceCloseSession(id session.ID) {
+	if l == nil {
+		return
+	}
+	l.mu.RLock()
+	forceClose := l.onForceClose
+	l.mu.RUnlock()
+	if forceClose != nil {
+		forceClose(id)
+	}
+	l.UnregisterSession(id)
 }
 
 func sendCommand(ctx context.Context, commands chan<- session.Command, cmd session.Command) error {
@@ -783,17 +898,7 @@ func sendCommand(ctx context.Context, commands chan<- session.Command, cmd sessi
 	case <-ctx.Done():
 		return ctx.Err()
 	default:
-		timer := time.NewTimer(100 * time.Millisecond)
-		defer timer.Stop()
-		select {
-		case commands <- cmd:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-			slog.Warn(fmt.Sprintf("[LOOP] WARN dropping command to stalled session channel (close=%v)", cmd.Close))
-			return nil
-		}
+		return ErrSessionBackpressure
 	}
 }
 

@@ -84,7 +84,7 @@ func (l *Loop) SendToSession(ctx context.Context, id session.ID, cmd session.Com
 	if !ok {
 		return fmt.Errorf("%w %q", ErrSessionNotFound, id)
 	}
-	return sendCommand(ctx, b.commands, cmd)
+	return l.deliverCommand(ctx, id, b.commands, cmd)
 }
 
 // Broadcast sends a command to every currently registered session.
@@ -119,7 +119,12 @@ func (l *Loop) newCommandContext(ctx context.Context, id session.ID, actorID str
 		return ids
 	}
 	values[ContextSendToSessionKey] = func(id session.ID, cmd session.Command) error {
-		return l.SendToSession(ctx, id, cmd)
+		err := l.SendToSession(ctx, id, cmd)
+		if errors.Is(err, ErrSessionBackpressure) {
+			// Fan-out peer messages never abort the caller when one peer is stalled (#13).
+			return nil
+		}
+		return err
 	}
 	values[ContextBroadcastKey] = func(cmd session.Command) error {
 		return l.Broadcast(ctx, cmd)
@@ -134,6 +139,17 @@ func (l *Loop) newCommandContext(ctx context.Context, id session.ID, actorID str
 	}
 	values[enginecmd.ContextPendingLineKey] = func(handler enginecmd.PendingLineHandler) {
 		l.setPendingLineHandler(id, handler)
+	}
+	echoMode := session.EchoUnchanged
+	values[enginecmd.ContextEchoModeKey] = func(enabled bool) {
+		if enabled {
+			echoMode = session.EchoOn
+		} else {
+			echoMode = session.EchoOff
+		}
+	}
+	values[contextEchoModeReaderKey] = func() session.EchoMode {
+		return echoMode
 	}
 
 	return &enginecmd.Context{
@@ -163,7 +179,7 @@ func (l *Loop) RoomBroadcast(ctx context.Context, roomID model.RoomID, excluded 
 			continue
 		}
 		err := l.SendToSession(ctx, active.ID, session.Command{Write: text})
-		if errors.Is(err, ErrSessionNotFound) {
+		if errors.Is(err, ErrSessionNotFound) || errors.Is(err, ErrSessionBackpressure) {
 			continue
 		}
 		if err != nil {
@@ -215,9 +231,25 @@ func (l *Loop) broadcastTargets(ctx context.Context, targets []commandTarget, cm
 		return nil
 	}
 	for _, target := range targets {
-		if err := sendCommand(ctx, target.commands, cmd); err != nil {
+		if err := l.deliverCommand(ctx, target.id, target.commands, cmd); err != nil {
+			if errors.Is(err, ErrSessionBackpressure) {
+				continue
+			}
 			return fmt.Errorf("game: send to session %q: %w", target.id, err)
 		}
 	}
 	return nil
+}
+
+const contextEchoModeReaderKey = "game.echoModeReader"
+
+func commandContextEchoMode(ctx *enginecmd.Context) session.EchoMode {
+	if ctx == nil || ctx.Values == nil {
+		return session.EchoUnchanged
+	}
+	reader, ok := ctx.Values[contextEchoModeReaderKey].(func() session.EchoMode)
+	if !ok || reader == nil {
+		return session.EchoUnchanged
+	}
+	return reader()
 }

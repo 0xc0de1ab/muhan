@@ -21,9 +21,20 @@ type Event struct {
 
 type CallbackMode = protocol.CallbackMode
 
+// EchoMode controls optional Telnet RFC 857 ECHO negotiation around sensitive
+// prompts (such as password inputs, #24).
+type EchoMode uint8
+
+const (
+	EchoUnchanged EchoMode = iota
+	EchoOff                // server sends IAC WILL ECHO (client stops echoing)
+	EchoOn                 // server sends IAC WONT ECHO (client resumes echoing)
+)
+
 type Command struct {
 	Write       string
 	Prompt      string
 	Close       bool
 	SetCallback *CallbackMode
+	Echo        EchoMode
 }

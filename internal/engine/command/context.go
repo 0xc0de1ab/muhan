@@ -14,6 +14,7 @@ const (
 	ContextPendingLineKey    = "command.pendingLineHandler"
 	ContextRoomBroadcastKey  = "command.roomBroadcast"
 	ContextShopSellBonusKey  = "command.shopSellBonus"
+	ContextEchoModeKey       = "command.echoMode"
 )
 
 type PendingLineHandler func(*Context, string) (Status, error)
@@ -47,6 +48,27 @@ func SetPendingLineHandler(ctx *Context, handler PendingLineHandler) bool {
 
 func ClearPendingLineHandler(ctx *Context) bool {
 	return SetPendingLineHandler(ctx, nil)
+}
+
+// SetEchoOff requests Telnet client local-echo suppression for the next input
+// (e.g. password prompts, #24).
+func SetEchoOff(ctx *Context) {
+	setEchoMode(ctx, false)
+}
+
+// SetEchoOn restores Telnet client local echo after a password prompt (#24).
+func SetEchoOn(ctx *Context) {
+	setEchoMode(ctx, true)
+}
+
+func setEchoMode(ctx *Context, enabled bool) {
+	if ctx == nil || ctx.Values == nil {
+		return
+	}
+	setter, ok := ctx.Values[ContextEchoModeKey].(func(bool))
+	if ok && setter != nil {
+		setter(enabled)
+	}
 }
 
 // DeferredCompletion finishes deferred work back on the game loop goroutine and
