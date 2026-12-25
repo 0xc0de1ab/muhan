@@ -578,14 +578,14 @@ func serve(ctx context.Context, listener net.Listener, inputs runtimeInputs, act
 		cancelLoop()
 		<-loopDone
 		flushAll("graceful shutdown")
+		if sigCanceled.Load() && (loopRunErr == nil || errors.Is(loopRunErr, context.Canceled)) {
+			return nil
+		}
 		if loopRunErr != nil {
 			return loopRunErr
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
-		}
-		if sigCanceled.Load() {
-			return nil
 		}
 		return acceptErr
 	}

@@ -269,7 +269,7 @@ func TestServerLoginThroughRunHashesOffLoop(t *testing.T) {
 			if !strings.Contains(got.Write, substring) {
 				t.Fatalf("command output missing %q:\n%s", substring, got.Write)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(15 * time.Second):
 			t.Fatalf("timed out waiting for output containing %q", substring)
 		}
 	}

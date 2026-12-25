@@ -2,11 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/net/websocket"
 )
@@ -100,5 +105,47 @@ func TestWSProxyEnforcesMaxConcurrentConnections(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("second WS status = %d, want 503 Service Unavailable", resp.StatusCode)
+	}
+}
+
+func TestServeGracefulSignalShutdownReturnsNil(t *testing.T) {
+	inputs := serverTestRuntimeInputs(t)
+	defer inputs.world.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	var flushed atomic.Int32
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- serve(context.Background(), ln, inputs, "", true, false, func(string) {
+			flushed.Add(1)
+		})
+	}()
+
+	// Connecting once proves serve() has passed signal.Notify and entered Accept().
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial serve listener: %v", err)
+	}
+	_ = conn.Close()
+
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatalf("send SIGTERM: %v", err)
+	}
+
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("serve() on SIGTERM returned %v, want nil (exit 0)", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for serve() graceful SIGTERM shutdown")
+	}
+	if flushed.Load() != 1 {
+		t.Fatalf("flushAll count = %d, want 1", flushed.Load())
 	}
 }
